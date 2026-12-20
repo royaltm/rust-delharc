@@ -183,14 +183,13 @@ impl<R: Read> Parser<'_, R> {
         while limit != 0 {
             let chunk_size = limit.min(ALLOCATE_LIMIT_MAX);
             buf.try_reserve_exact(chunk_size).map_err(|err| LhaError::HeaderParse(err.into()))?;
-            // FIXME: use BorrowedBuf once stabilized
-            let spare_uninit = &mut buf.spare_capacity_mut()[..chunk_size];
-            // SAFETY: assume read_exact is write-only
-            let spare = unsafe { spare_uninit.assume_init_mut() };
-            self.rd.read_exact(spare).map_err(LhaError::Io)?;
-            // SAFETY: assume chunk_size was read into buf
-            // this can't overflow because buf.len() + chunk_size <= buf.capacity()
-            unsafe { buf.set_len(buf.len() + chunk_size); }
+            // FIXME: use BorrowedBuf once stabilized, to skip zeroing
+            let len = buf.len();
+            buf.resize(len + chunk_size, 0);
+            if let Err(e) = self.rd.read_exact(&mut buf[len..]) {
+                buf.truncate(len);
+                return Err(LhaError::Io(e));
+            }
             limit -= chunk_size;
         }
         Ok(())
