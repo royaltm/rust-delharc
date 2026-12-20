@@ -1,6 +1,6 @@
 [package]
 name = "delharc"
-version = "0.8.0"
+version = "0.9.0"
 authors = ["Rafal Michalski <royaltm75@gmail.com>"]
 edition = "2024"
 description = "A library for parsing and extracting files from LHA/LZH archives."
@@ -19,7 +19,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std", "lh1", "lz", "pm"]
-std = ["chrono/std", "chrono/clock"]
+std = ["jiff/std", "jiff/tz-system", "chrono?/std", "chrono?/clock"]
+# Opt-in conversions between chrono and jiff timestamp types.
+chrono-compat = ["dep:chrono"]
 # -lh1- decompression
 lh1 = []
 # -lhx- decompression
@@ -40,7 +42,8 @@ fast-tree-build = []
 no-unsafe-assertions = []
 
 [dependencies]
-chrono = { version = "0.4", default-features = false }
+jiff = { version = "1", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4", optional = true, default-features = false }
 bitflags = "2.13"
 memchr = { version = "2", default-features = false }
 bytemuck = { version = "1.25", features = ["derive", "min_const_generics", "extern_crate_alloc", "align_offset"] }
