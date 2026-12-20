@@ -55,16 +55,10 @@ pub trait Read {
 }
 
 pub(crate) fn discard_to_end<R: Read, const BUF: usize>(rd: &mut R) -> Result<(), R::Error> {
-    use core::mem::MaybeUninit;
     assert!(BUF != 0);
-    // FIXME: use BorrowedBuf once it stablizes
-    let mut data = MaybeUninit::<[u8; BUF]>::uninit();
-    let buf: &mut [u8; BUF] = unsafe {
-        // SAFETY: data has not been initialized but is never read,
-        // assuming Read implementation never reads from the buf
-        data.assume_init_mut()
-    };
-    while 0 != rd.read_all(buf)? {}
+    // FIXME: use BorrowedBuf once it stablizes, to skip zeroing
+    let mut buf = [0u8; BUF];
+    while 0 != rd.read_all(&mut buf)? {}
     Ok(())
 }
 
