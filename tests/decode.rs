@@ -33,13 +33,13 @@ fn test_decode() {
     let file = fs::File::open("tests/decode/lh0.bin").unwrap();
     let size = file.metadata().unwrap().len();
     let mut decoder = PassthroughDecoder::new(file);
-    test_decoder(&mut decoder, size as usize, CRC32, usize::max_value());
+    test_decoder(&mut decoder, size as usize, CRC32, usize::MAX);
 
     for (name, compression, offset, crc32, altsize) in TESTS_CASES {
         println!("-------------\n{:?}", name);
         let mut file = fs::File::open(format!("tests/decode/{}", name)).unwrap();
         let compressed_size = file.metadata().unwrap().len();
-        for limit in [usize::max_value(), 257, 128, 31, 3, 2, 1].iter().copied() {
+        for limit in [usize::MAX, 257, 128, 31, 3, 2, 1].iter().copied() {
             let mut decoder = DecoderAny::new_from_compression(*compression,
                                           file.take(compressed_size - offset));
             assert!(decoder.is_supported());
