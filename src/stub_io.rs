@@ -30,11 +30,17 @@ pub trait Read {
     /// Similar to [`io::Read::read`] but continue on [`io::ErrorKind::Interrupted`].
     ///
     /// If the returned value is lower than the length of the `buf`, that indicates
-    /// the EOF has been reached.
+    /// the EOF has been reached. A value greater than the length of the `buf` is a bug
+    /// in the implementation, and `delharc` panics on it.
     fn read_all(&mut self, buf: &mut[u8]) -> Result<usize, Self::Error>;
     /// Exactly like [`io::Read::read_exact`].
+    ///
+    /// # Panics
+    /// This method panics if `read_all` returns more than the length of `buf`.
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error> {
-        if buf.len() != self.read_all(buf)? {
+        let n = self.read_all(buf)?;
+        assert!(n <= buf.len(), "{TOO_MANY_BYTES}");
+        if buf.len() != n {
             Err(Self::unexpected_eof())
         }
         else {
@@ -53,6 +59,9 @@ pub trait Read {
        self
     }
 }
+
+/// The panic message for a [`Read`] implementation that reports more bytes than it was given room for.
+const TOO_MANY_BYTES: &str = "Read implementation returned more bytes than the buffer holds";
 
 pub(crate) fn discard_to_end<R: Read, const BUF: usize>(rd: &mut R) -> Result<(), R::Error> {
     assert!(BUF != 0);
@@ -119,6 +128,7 @@ impl<R: Read> Read for Take<R> {
 
         let max = cmp::min(buf.len() as u64, self.limit) as usize;
         let n = self.inner.read_all(&mut buf[..max])?;
+        assert!(n <= max, "{TOO_MANY_BYTES}");
         self.limit = self.limit.checked_sub(n as u64).expect("number of read bytes exceeds limit");
         Ok(n)
     }
@@ -151,7 +161,10 @@ impl<R: io::Read> Read for R {
                 Ok(n) if n < buf.len() => {
                     buf = &mut buf[n..];
                 },
-                Ok(..) => return Ok(orig_len),
+                Ok(n) => {
+                    assert!(n == buf.len(), "{TOO_MANY_BYTES}");
+                    return Ok(orig_len)
+                },
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e)
             }
@@ -290,5 +303,48 @@ mod tests {
         assert_eq!(Interrupted(false).read_all(&mut[0]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(Interrupted(true).take(0).get_ref(), &Interrupted(true));
         assert_eq!(Interrupted(true).take(0).get_mut(), &mut Interrupted(true));
+    }
+
+    /// A reader that says it read one byte more than the buffer holds.
+    struct TooMany;
+
+    #[cfg(feature = "std")]
+    impl std::io::Read for TooMany {
+        fn read(&mut self, buf: &mut[u8]) -> std::io::Result<usize> {
+            Ok(buf.len() + 1)
+        }
+    }
+
+    #[cfg(not(feature = "std"))]
+    impl Read for TooMany {
+        type Error = UnexpectedEofError;
+
+        fn unexpected_eof() -> Self::Error {
+            UnexpectedEofError
+        }
+
+        fn read_all(&mut self, buf: &mut[u8]) -> Result<usize, Self::Error> {
+            Ok(buf.len() + 1)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    #[should_panic(expected = "more bytes than the buffer holds")]
+    fn read_all_panics_on_too_many_bytes() {
+        let _ = TooMany.read_all(&mut[0; 4]);
+    }
+
+    #[cfg(not(feature = "std"))]
+    #[test]
+    #[should_panic(expected = "more bytes than the buffer holds")]
+    fn read_exact_panics_on_too_many_bytes() {
+        let _ = TooMany.read_exact(&mut[0; 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "more bytes than the buffer holds")]
+    fn take_panics_on_too_many_bytes() {
+        let _ = TooMany.take(10).read_all(&mut[0; 4]);
     }
 }

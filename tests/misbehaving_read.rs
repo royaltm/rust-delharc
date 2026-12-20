@@ -46,6 +46,24 @@ impl<R: Read> Read for Overclaim<R> {
     }
 }
 
+/// A reader with another bug: once, for a buffer longer than any header here, it
+/// fills the buffer and says it filled one byte more.
+struct TooMany<R> {
+    inner: R,
+    done: bool,
+}
+
+impl<R: Read> Read for TooMany<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if !self.done && buf.len() > 1000 && n == buf.len() {
+            self.done = true;
+            return Ok(n + 1);
+        }
+        Ok(n)
+    }
+}
+
 /// The archive's paths, skipping each file's data with `next_file`.
 fn list<R: Read>(rd: R) -> io::Result<Vec<String>> {
     let mut lha_reader = delharc::LhaDecodeReader::new(rd)?;
@@ -72,4 +90,10 @@ fn reader_that_claims_a_byte_it_did_not_write() {
         let rd = Overclaim { inner: data, pos: 0, done: false };
         assert!(list(rd).is_err());
     }
+}
+
+#[test]
+#[should_panic(expected = "more bytes than the buffer holds")]
+fn reader_that_claims_more_than_the_buffer() {
+    let _ = list(TooMany { inner: ARCHIVES[0], done: false });
 }
