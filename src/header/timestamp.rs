@@ -342,6 +342,47 @@ mod tests {
         assert_eq!(result.to_string().as_str(), "1970-01-01 00:00:00 UTC");
     }
 
+    #[test]
+    fn timestamp_from_works() {
+        let dt = civil_datetime(2024, 1, 2, 3, 4, 5, 0);
+        let ts = utc_timestamp(2024, 1, 2, 3, 4, 5, 0);
+
+        let result = TimestampResult::from(ts);
+        assert_eq!(result.to_utc(), Some(ts));
+
+        let zoned = dt.to_zoned_datetime(TimeZone::UTC).unwrap();
+        let result = TimestampResult::from(zoned);
+        assert_eq!(result.to_utc(), Some(ts));
+    }
+
+    #[test]
+    fn timestamp_fractional_display_works() {
+        for (nanos, expected) in [
+            (120_000_000, "2024-01-02 03:04:05.120"),
+            (123_400_000, "2024-01-02 03:04:05.123400"),
+            (123_456_789, "2024-01-02 03:04:05.123456789"),
+        ] {
+            let result = TimestampResult::Naive(civil_datetime(2024, 1, 2, 3, 4, 5, nanos));
+            assert_eq!(result.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn timestamp_fmt_error_works() {
+        use core::fmt::Write as _;
+
+        struct FailingWriter;
+        impl fmt::Write for FailingWriter {
+            fn write_str(&mut self, _s: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        let result = TimestampResult::Naive(civil_datetime(2024, 1, 2, 3, 4, 5, 0));
+        let mut writer = FailingWriter;
+        assert!(write!(&mut writer, "{}", result).is_err());
+    }
+
     #[cfg(feature = "chrono-compat")]
     #[test]
     fn chrono_compat_works() {
@@ -363,5 +404,8 @@ mod tests {
             .and_hms_opt(0, 0, 0)
             .unwrap();
         assert!(TimestampResult::from_chrono_naive(out_of_range).is_none());
+
+        let out_of_range = chrono::Utc.with_ymd_and_hms(10_000, 1, 1, 0, 0, 0).unwrap();
+        assert!(TimestampResult::from_chrono(out_of_range).is_none());
     }
 }

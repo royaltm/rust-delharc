@@ -405,6 +405,16 @@ mod tests {
     }
 
     #[test]
+    fn lhav2_command_overflow_works() {
+        let mut data: &[u8] = &[0x00, 0x7f, 0x80];
+        let mut decoder = Lh5Decoder::new(&mut data);
+        assert!(matches!(
+            decoder.read_command_tree().unwrap_err(),
+            LhaError::Decompress(DecompressionError::CommandOverflow)
+        ));
+    }
+
+    #[test]
     #[ignore = "long tests"]
     fn lhav2_long_tests() {
         use rand::{RngExt, RngReader};

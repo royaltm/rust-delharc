@@ -835,6 +835,34 @@ mod tests {
                    io::ErrorKind::UnexpectedEof);
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn decode_seek_overflow_works() {
+        struct OverflowSeek;
+        impl io::Read for OverflowSeek {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+        }
+        impl io::Seek for OverflowSeek {
+            fn seek(&mut self, _pos: io::SeekFrom) -> io::Result<u64> {
+                Ok(1)
+            }
+        }
+
+        let mut rd = OverflowSeek;
+        let mut buf = [0];
+        assert_eq!(io::Read::read(&mut rd, &mut buf).unwrap(), 0);
+        let rdlimit = rd.take(u64::MAX);
+        let mut reader = LhaDecodeReader::<OverflowSeek>::default();
+        reader.begin_with_header_and_decoder(
+            LhaHeader::default(),
+            DecoderAny::new_from_compression(CompressionMethod::Lh0, rdlimit),
+        );
+        let err = reader.seek_next_file().unwrap_err();
+        assert_eq!(io::Error::from(err).kind(), io::ErrorKind::UnexpectedEof);
+    }
+
     #[should_panic]
     #[test]
     fn decode_into_inner_panics() {
