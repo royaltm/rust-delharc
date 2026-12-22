@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::borrow::Cow;
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, string::String, borrow::Cow};
-use chrono::{LocalResult, prelude::*};
+use jiff::{civil, Timestamp};
 
 mod compression;
 mod msdos;
@@ -159,14 +159,14 @@ impl LhaHeader {
     }
     /// Attempt to parse the extra headers, extended area and as a last resort
     /// the `last_modified` field taking into account the header level, and on
-    /// success return an instance of [`DateTime<Utc>`][DateTime] or a
-    /// [`NaiveDateTime`] wrapped in an `TimestampResult` enum.
+    /// success return an instance of [`Timestamp`] or a
+    /// [`civil::DateTime`] wrapped in an `TimestampResult` enum.
     pub fn parse_last_modified(&self) -> TimestampResult {
         for header in self.iter_extra() {
             match header {
                 [EXT_HEADER_UNIX_TIME, data @ ..]
                 if let Some(ts) = data.get(0..4).and_then(read_u32) => {
-                    return Utc.timestamp_opt(ts as i64, 0).into()
+                    return Timestamp::from_second(i64::from(ts)).ok().into()
                 }
                 [EXT_HEADER_WINDOWS_TIME, data @ ..]
                 if data.len() == 24 && let Some(mtime) = read_u64(&data[8..16]) => {
@@ -183,12 +183,12 @@ impl LhaHeader {
                self.extended_area[1] == 0
             {
                 let ts = read_u32(&self.extended_area[2..6]).unwrap();
-                return Utc.timestamp_opt(ts as i64, 0).into()
+                return Timestamp::from_second(i64::from(ts)).ok().into()
             }
             parse_msdos_datetime(self.last_modified).into()
         }
         else {
-            Utc.timestamp_opt(self.last_modified as i64, 0).into()
+            Timestamp::from_second(i64::from(self.last_modified)).ok().into()
         }
     }
     /// Attempt to parse the `compression` method field and return the `CompressionMethod` enum on success.
@@ -507,7 +507,7 @@ fn is_dir_separator(c: char) -> bool {
     matches!(c, '/'|'\\')
 }
 
-/// Returns a `NaiveDateTime` on success from MS-DOS timestamp format.
+/// Returns a `jiff::civil::DateTime` on success from MS-DOS timestamp format.
 ///
 /// ```text
 /// bit   24       16        8        0
@@ -523,28 +523,35 @@ fn is_dir_separator(c: char) -> bool {
 /// | h    | Hour. [0, 23].                              |
 /// | m    | Minute. [0, 59].                            |
 /// | s    | 2 seconds. [0, 29] (in units of 2 seconds). |
-pub fn parse_msdos_datetime(ts: u32) -> Option<NaiveDateTime> {
+pub fn parse_msdos_datetime(ts: u32) -> Option<civil::DateTime> {
     let sec = ts << 1 & 0x3e;
     let min = ts >> 5 & 0x3f;
     let hour = ts >> 11 & 0x1f;
     let day = ts >> 16 & 0x1f;
     let mon = ts >> 21 & 0xf;
     let year = 1980 + (ts >> 25 & 0x7f) as i32;
-    NaiveDate::from_ymd_opt(year, mon, day).and_then(|d| d.and_hms_opt(hour, min, sec))
+    civil::DateTime::new(
+        year as i16,
+        mon as i8,
+        day as i8,
+        hour as i8,
+        min as i8,
+        sec as i8,
+        0,
+    )
+    .ok()
 }
 
-/// Returns a `DateTime<Utc>` on success from Windows [FILETIME] format.
+/// Returns a `jiff::Timestamp` on success from Windows [FILETIME] format.
 ///
 /// [FILETIME]: https://docs.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-filetime
-pub fn parse_win_filetime(filetime: u64) -> LocalResult<DateTime<Utc>> {
-    if let Some(ft) = i64::try_from(filetime).ok().and_then(|ft|
-                        ft.checked_sub(116_444_736_000_000_000))
-    {
-        let secs = ft / 10_000_000;
-        let nanos = (ft % 10_000_000) as u32 * 100;
-        return Utc.timestamp_opt(secs, nanos)
-    }
-    LocalResult::None
+pub fn parse_win_filetime(filetime: u64) -> Option<Timestamp> {
+    let ft = i64::try_from(filetime)
+        .ok()?
+        .checked_sub(116_444_736_000_000_000)?;
+    let secs = ft / 10_000_000;
+    let nanos = (ft % 10_000_000) as i32 * 100;
+    Timestamp::new(secs, nanos).ok()
 }
 
 

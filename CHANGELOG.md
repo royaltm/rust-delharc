@@ -1,3 +1,32 @@
+v0.9.0
+
+General changes:
+* Replaced `chrono` with `jiff` 1.1.1 because `chrono` is no longer maintained.
+* Added the optional `chrono-compat` feature for conversions between chrono and jiff timestamp types. Chrono is not enabled by the default features.
+* `no_std` remains supported through jiff's `alloc` feature. The `std` feature enables jiff's `std` and `tz-system` features, and `TimestampResult::to_local()` remains available only with `std`.
+
+Breaking changes:
+* Public timestamp APIs now use `jiff::civil::DateTime`, `jiff::Timestamp`, and `jiff::ZonedDateTime` instead of `chrono::NaiveDateTime`, `chrono::DateTime<chrono::Utc>`, and `chrono::DateTime<chrono::Local>`.
+* `TimestampResult::Naive` now contains `jiff::civil::DateTime`, and `TimestampResult::Utc` now contains `jiff::Timestamp`.
+* `parse_msdos_datetime()` now returns `Option<jiff::civil::DateTime>`. `parse_win_filetime()` now returns `Option<jiff::Timestamp>` instead of `chrono::LocalResult<chrono::DateTime<chrono::Utc>>`.
+* `TimestampResult::to_naive_utc()` and `to_naive_local()` now return `Option<jiff::civil::DateTime>`, `to_utc()` returns `Option<jiff::Timestamp>`, and `to_local()` returns `Option<jiff::ZonedDateTime>`.
+* The `From` implementations for `TimestampResult` now accept jiff types, including `jiff::ZonedDateTime`, instead of chrono types and `chrono::LocalResult`.
+* Jiff represents years `-9999..=9999`, while chrono accepted a wider range. Out-of-range FILETIME values now return `None`. Existing MS-DOS timestamps (1980–2107) and `u32` Unix timestamps are unaffected.
+* Date and time component accessors are inherent jiff methods, so the chrono `Datelike` and `Timelike` trait imports are no longer needed. Jiff uses `i16` for years and `i8` for month, day, hour, minute, and second, so explicit casts may need adjustment.
+
+New features:
+* `chrono-compat` adds `TimestampResult::from_chrono_naive()`, `TimestampResult::from_chrono()`, `TimestampResult::to_chrono_naive_utc()`, and `TimestampResult::to_chrono_utc()`. These conversions return `None` when a value cannot be represented by the target type. Enable the feature and keep a direct `chrono` dependency to use them.
+
+Migration notes:
+* Replace the `chrono` dependency with `jiff = "1"`. For `no_std`, use `jiff = { version = "1", default-features = false, features = ["alloc"] }`.
+* Use `jiff::civil::Date::new(y, m, d).ok()` instead of `NaiveDate::from_ymd_opt(y, m, d)`, and `jiff::civil::DateTime::new(y, m, d, h, min, s, 0).ok()` instead of `and_hms_opt(h, min, s)`.
+* Use `jiff::Timestamp::new(secs, nanos).ok()` instead of `Utc.timestamp_opt(secs, nanos)`, or `jiff::Timestamp::from_second(secs).ok()` when there are no fractional seconds.
+* Convert a timestamp to a UTC civil datetime with `ts.to_zoned_datetime(TimeZone::UTC).datetime()`. Convert a civil datetime to a UTC timestamp with `dt.to_zoned_datetime(TimeZone::UTC).ok().map(|z| z.timestamp())`.
+* Use `ts.to_zoned_datetime(TimeZone::system())` instead of `dt.with_timezone(&Local)`, and `dt.to_zoned_datetime(TimeZone::system()).ok()` instead of `Local.from_local_datetime(dt).single()`.
+* Jiff 1.x uses the names `ZonedDateTime` and `to_zoned_datetime`; these were `Zoned` and `to_zoned` in jiff 0.2.
+* The existing `TimestampResult` display format is retained, including the ` UTC` suffix for UTC values.
+
+
 v0.8.0
 
 General changes:
