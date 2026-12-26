@@ -216,8 +216,8 @@ impl LhaHeader {
     /// * Some filesystems may still reject the file or path names if path names
     ///   include some forbidden characters, e.g. `?` or `*` in `Windows`.
     /// * This method makes its best effort to return a non-absolute path name,
-    ///   however it is not guaranteed, so make sure the path is not absolute
-    ///   before creating a file or a directory.
+    ///   however it is not guaranteed. See [Security](#security) before using
+    ///   the path to create a file or a directory.
     /// * If the archive OS is [`OsType::Amiga`] or is level 0 header the file
     ///   name parsing terminates before the `nul` character.
     ///
@@ -233,12 +233,56 @@ impl LhaHeader {
     ///     .is_some_and(|&s| s == std::path::MAIN_SEPARATOR_STR.as_bytes()[0]);
     /// ```
     ///
+    /// # Security
+    ///
+    /// The returned path comes from the archive and should not be trusted. This
+    /// method does not guarantee that the path is safe to use on the file system
+    /// of the target OS. It is up to the program that creates files to verify it.
+    ///
+    /// Checking [`Path::is_absolute()`] is not enough. On `Windows` a path like
+    /// `C:file.txt` is not absolute, but joining it to an output directory
+    /// discards that directory. The same happens with `/file.txt`, except that
+    /// the drive of the output directory is kept.
+    ///
+    /// Instead, accept only the paths which consist solely of
+    /// [`Component::Normal`] components, and join the verified path as a whole:
+    ///
+    /// ```
+    /// use std::path::{Component, Path, PathBuf};
+    ///
+    /// /// Returns `None` if `name` is empty or could lead outside of `output_dir`.
+    /// fn safe_join(output_dir: &Path, name: &Path) -> Option<PathBuf> {
+    ///     let is_safe = !name.as_os_str().is_empty() &&
+    ///         name.components().all(|c| matches!(c, Component::Normal(_)));
+    ///     is_safe.then(|| output_dir.join(name))
+    /// }
+    ///
+    /// let output_dir = Path::new("output");
+    /// assert_eq!(safe_join(output_dir, Path::new("docs/readme.txt")),
+    ///            Some(output_dir.join("docs/readme.txt")));
+    /// assert_eq!(safe_join(output_dir, Path::new("../file.txt")), None);
+    /// assert_eq!(safe_join(output_dir, Path::new("/file.txt")), None);
+    /// # #[cfg(windows)]
+    /// assert_eq!(safe_join(output_dir, Path::new("C:file.txt")), None); // on Windows
+    /// ```
+    ///
+    /// Do not push the components to the output path one by one. On `Windows`
+    /// the `C:` in `docs/C:/file.txt` is a [`Component::Normal`], but it becomes
+    /// a drive prefix when pushed on its own.
+    ///
+    /// This check only looks at the path name. It does not detect symbolic links
+    /// already present in the output directory, existing files, or names with
+    /// a special meaning on the target OS, e.g. `NUL` or `file.txt:stream` in
+    /// `Windows`.
+    ///
     /// # `no_std`
     ///
     /// This method is only available with `std` feature enabled.
     ///
     /// [`Path`]: std::path::Path
     /// [`Path::has_trailing_sep()`]: std::path::Path::has_trailing_sep()
+    /// [`Path::is_absolute()`]: std::path::Path::is_absolute()
+    /// [`Component::Normal`]: std::path::Component::Normal
     #[cfg(feature = "std")]
     #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn parse_pathname(&self) -> PathBuf {
@@ -297,6 +341,18 @@ impl LhaHeader {
     /// header, the returned path will end with the '`/`' character. This
     /// may indicate that the entry was intended as a directory, but other
     /// fields, like the size and compression field should also be consulted.
+    ///
+    /// # Security
+    ///
+    /// The returned path comes from the archive and should not be trusted. This
+    /// method does not guarantee that the path is safe to use on the file system
+    /// of the target OS, and the path may contain drive names, e.g.
+    /// `docs/C:/file.txt`. It is up to the program that creates files to verify it.
+    ///
+    /// Before creating a file or a directory, convert the returned string to
+    /// a `Path` and verify it as shown in the "Security" section of
+    /// [`LhaHeader::parse_pathname`]. Do not split the string and push its parts
+    /// to the output path one by one.
     pub fn parse_pathname_to_str(&self) -> String {
         let mut path = String::new();
         let mut filename = Cow::Borrowed("");
