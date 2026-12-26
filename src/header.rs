@@ -270,10 +270,25 @@ impl LhaHeader {
     /// the `C:` in `docs/C:/file.txt` is a [`Component::Normal`], but it becomes
     /// a drive prefix when pushed on its own.
     ///
-    /// This check only looks at the path name. It does not detect symbolic links
-    /// already present in the output directory, existing files, or names with
-    /// a special meaning on the target OS, e.g. `NUL` or `file.txt:stream` in
-    /// `Windows`.
+    /// On `Windows` some characters are forbidden or have a special meaning in
+    /// file names. The easiest way to sanitize the path name further is to replace
+    /// all of them with a substitute character, such as `_`, before verifying it.
+    /// This also turns `C:file.txt` into a regular file name:
+    ///
+    /// ```
+    /// fn replace_forbidden(name: &str) -> String {
+    ///     name.replace([':', '?', '*', '<', '>', '"', '|'], "_")
+    /// }
+    ///
+    /// assert_eq!(replace_forbidden("C:file.txt"), "C_file.txt");
+    /// assert_eq!(replace_forbidden("docs/C:/what?.txt"), "docs/C_/what_.txt");
+    /// ```
+    ///
+    /// The path still needs to be verified as above, because this does not change
+    /// components like `..`.
+    ///
+    /// None of this detects symbolic links already present in the output
+    /// directory, existing files, or reserved names, e.g. `NUL` in `Windows`.
     ///
     /// # `no_std`
     ///
@@ -349,10 +364,10 @@ impl LhaHeader {
     /// of the target OS, and the path may contain drive names, e.g.
     /// `docs/C:/file.txt`. It is up to the program that creates files to verify it.
     ///
-    /// Before creating a file or a directory, convert the returned string to
-    /// a `Path` and verify it as shown in the "Security" section of
-    /// [`LhaHeader::parse_pathname`]. Do not split the string and push its parts
-    /// to the output path one by one.
+    /// Before creating a file or a directory, replace the characters forbidden on
+    /// the target OS, convert the string to a `Path` and verify it, as shown in the
+    /// "Security" section of [`LhaHeader::parse_pathname`]. Do not split the string
+    /// and push its parts to the output path one by one.
     pub fn parse_pathname_to_str(&self) -> String {
         let mut path = String::new();
         let mut filename = Cow::Borrowed("");
