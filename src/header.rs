@@ -212,9 +212,10 @@ impl LhaHeader {
     /// fields, like the size and compression field should also be consulted.
     ///
     /// # Notes
+    ///
     /// * If the path name could not be found the returned `PathBuf` will be empty.
     /// * Some filesystems may still reject the file or path names if path names
-    ///   include some forbidden characters, e.g. `?` or `*` in `Windows`.
+    ///   include some forbidden characters, e.g. `?` or `*` on `Windows`.
     /// * This method makes its best effort to return a non-absolute path name,
     ///   however it is not guaranteed. See [Security](#security) before using
     ///   the path to create a file or a directory.
@@ -228,9 +229,19 @@ impl LhaHeader {
     /// To check if the [`Path`] ends with a directory separator, call
     /// [`Path::has_trailing_sep()`] or you can polyfill the function until
     /// it's going to be stabilized with:
-    /// ```ignore
-    /// path.as_os_str().as_encoded_bytes().last()
-    ///     .is_some_and(|&s| s == std::path::MAIN_SEPARATOR_STR.as_bytes()[0]);
+    ///
+    /// ```
+    /// use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+    /// fn has_trailing_sep(path: &Path) -> bool {
+    ///     path.as_os_str().as_encoded_bytes().last()
+    ///         .is_some_and(|&s| s == std::path::MAIN_SEPARATOR_STR.as_bytes()[0])
+    /// }
+    /// let mut path = PathBuf::new();
+    /// assert!(!has_trailing_sep(&path));
+    /// path.push("foo");
+    /// assert!(!has_trailing_sep(&path));
+    /// path.push("");
+    /// assert!(has_trailing_sep(&path));
     /// ```
     ///
     /// # Security
@@ -244,31 +255,24 @@ impl LhaHeader {
     /// discards that directory. The same happens with `/file.txt`, except that
     /// the drive of the output directory is kept.
     ///
-    /// Instead, accept only the paths which consist solely of
-    /// [`Component::Normal`] components, and join the verified path as a whole:
+    /// Instead, accept only the paths which consist solely of [`Component::Normal`]
+    /// components:
     ///
     /// ```
-    /// use std::path::{Component, Path, PathBuf};
+    /// use std::path::{Component, Path};
     ///
-    /// /// Returns `None` if `name` is empty or could lead outside of `output_dir`.
-    /// fn safe_join(output_dir: &Path, name: &Path) -> Option<PathBuf> {
-    ///     let is_safe = !name.as_os_str().is_empty() &&
-    ///         name.components().all(|c| matches!(c, Component::Normal(_)));
-    ///     is_safe.then(|| output_dir.join(name))
+    /// fn is_path_safe(output_path: &Path) -> bool {
+    ///     !output_path.is_absolute() &&
+    ///         output_path.components().all(|c|
+    ///             matches!(c, Component::Normal(_)))
     /// }
     ///
-    /// let output_dir = Path::new("output");
-    /// assert_eq!(safe_join(output_dir, Path::new("docs/readme.txt")),
-    ///            Some(output_dir.join("docs/readme.txt")));
-    /// assert_eq!(safe_join(output_dir, Path::new("../file.txt")), None);
-    /// assert_eq!(safe_join(output_dir, Path::new("/file.txt")), None);
-    /// # #[cfg(windows)]
-    /// assert_eq!(safe_join(output_dir, Path::new("C:file.txt")), None); // on Windows
+    /// assert!(is_path_safe(Path::new("docs/readme.txt")));
+    /// assert!(!is_path_safe(Path::new("../file.txt")));
+    /// assert!(!is_path_safe(Path::new("/file.txt")));
+    /// #[cfg(windows)]
+    /// assert!(!is_path_safe(Path::new("C:file.txt")));
     /// ```
-    ///
-    /// Do not push the components to the output path one by one. On `Windows`
-    /// the `C:` in `docs/C:/file.txt` is a [`Component::Normal`], but it becomes
-    /// a drive prefix when pushed on its own.
     ///
     /// On `Windows` some characters are forbidden or have a special meaning in
     /// file names. The easiest way to sanitize the path name further is to replace
@@ -284,11 +288,8 @@ impl LhaHeader {
     /// assert_eq!(replace_forbidden("docs/C:/what?.txt"), "docs/C_/what_.txt");
     /// ```
     ///
-    /// The path still needs to be verified as above, because this does not change
-    /// components like `..`.
-    ///
     /// None of this detects symbolic links already present in the output
-    /// directory, existing files, or reserved names, e.g. `NUL` in `Windows`.
+    /// directory, existing files, or reserved names, e.g. `NUL` on `Windows`.
     ///
     /// # `no_std`
     ///
@@ -320,8 +321,8 @@ impl LhaHeader {
     ///
     /// The returned path comes from the archive and should not be trusted. This
     /// method does not guarantee that the path is safe to use on the file system
-    /// of the target OS, and the path may contain drive names, e.g.
-    /// `docs/C:/file.txt`. It is up to the program that creates files to verify it.
+    /// of the target OS, and the path may contain drive names, e.g. `"D:evil.txt"`.
+    /// It is up to the program that creates files to verify it.
     ///
     /// Before creating a file or a directory, replace the characters forbidden on
     /// the target OS, convert the string to a `Path` and verify it, as shown in the
