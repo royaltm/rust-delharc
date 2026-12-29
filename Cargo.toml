@@ -6,7 +6,6 @@ edition = "2021"
 description = "A library for parsing and extracting files from LHA/LZH archives."
 categories = ["compression"]
 keywords = ["LHA", "LZH", "UNLHA"]
-homepage = "https://github.com/royaltm/rust-delharc"
 repository = "https://github.com/royaltm/rust-delharc"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
