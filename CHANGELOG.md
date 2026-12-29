@@ -1,3 +1,8 @@
+v0.6.3
+* Fixed LhaHeader::parse_pathname and LhaHeader::parse_pathname_to_str, where a filename in extra header was not stripped if it was "." or "..". (#18)
+* (WINDOWS) fixed LhaHeader::parse_pathname to be consistent with LhaHeader::parse_pathname_to_str. (#18)
+* integer max_value() calls replaced with MAX constant.
+
 v0.6.2
 * Fixed a bug in LhaHeader::read that could cause integer overflow.
 * Fixed a bug in LhaHeader::read that could allocate a huge memory chunk before failing.
