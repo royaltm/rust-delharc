@@ -2,7 +2,7 @@ name: Continuous integration
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, devel, "0.6.0" ]
   pull_request:
     branches: [ master ]
 
