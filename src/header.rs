@@ -281,7 +281,7 @@ mod tests {
         let mut ext = Vec::new();
         let mut first_header_len = 0;
         for &(id, data) in ext_headers {
-            let header_len = u16::try_from(data.len().strict_add(3)).unwrap();
+            let header_len = u16::try_from(data.len().checked_add(3).unwrap()).unwrap();
             if first_header_len == 0 {
                 first_header_len = header_len;
             }
