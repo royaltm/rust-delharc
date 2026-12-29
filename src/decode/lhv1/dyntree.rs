@@ -711,8 +711,8 @@ mod tests {
         let mut leaves: HashMap<u16, usize> = HashMap::with_capacity(NUM_LEAVES);
         let mut children: HashSet<u16> = HashSet::with_capacity(NUM_NODES);
         let mut groups: HashSet<u16> = HashSet::with_capacity(NUM_NODES);
-        let mut freq = u16::max_value();
-        let mut group = u16::max_value();
+        let mut freq = u16::MAX;
+        let mut group = u16::MAX;
         // root is a branch
         assert!(!tree.nodes[0].is_leaf());
         assert_eq!(tree.nodes[0].parent, 0);

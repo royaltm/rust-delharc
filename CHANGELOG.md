@@ -1,3 +1,9 @@
+v0.8.1
+* Fixed `LhaHeader::parse_pathname()` and `LhaHeader::parse_pathname_to_str()`, where a filename in extra header was not stripped if it was "." or "..". (#18)
+* (`WINDOWS`) fixed `LhaHeader::parse_pathname()` to be consistent with `LhaHeader::parse_pathname_to_str()`. (#18)
+* integer `max_value()` calls replaced with `MAX` constant.
+
+
 v0.8.0
 
 General changes:
@@ -59,12 +65,20 @@ Fixes:
 ignore it, and let the tree building method handle it, instead of returning a specific error.
 
 
+v0.7.1
+* Fixes backported from v0.8.1.
+
+
 v0.7.0
 * Rust edition: 2024.
 * Minimum supported rust version changed to Rust 1.93 (slice::assume_init_mut).
 * Deps: `bytemuck` added and `bitflags` bumped to 2.13.
 * Replaced all uses of `mem::transmute()` with modern functions.
 * clippy suggested changes.
+
+
+v0.6.3
+* Fixes backported from v0.7.1.
 
 
 v0.6.2

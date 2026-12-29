@@ -470,19 +470,7 @@ pub(super) fn split_data_at_nil_or_end(data: &[u8]) -> (&[u8], Option<&[u8]>) {
     }
 }
 
-#[cfg(feature = "std")]
-pub(super) fn parse_pathname(data: &[u8], path: &mut PathBuf) {
-    path.reserve(data.len());
-    // split by all possible path separators
-    for part in data.split(|&c| matches!(c, 0xFF|b'/'|b'\\')) {
-        match part {
-            b"."|b".."|[] => {} // ignore malicious and empty paths
-            name => path.push(parse_str_nilterm(name, false, false).as_ref())
-        }
-    }
-}
-
-pub(super) fn parse_pathname_to_str(data: &[u8], path: &mut String) {
+pub(super) fn parse_pathname_append(separator: char, data: &[u8], path: &mut String) {
     path.reserve(data.len());
     // split by all possible path separators
     for part in data.split(|&c| matches!(c, 0xFF|b'/'|b'\\')) {
@@ -490,7 +478,7 @@ pub(super) fn parse_pathname_to_str(data: &[u8], path: &mut String) {
             b"."|b".."|[] => {} // ignore malicious and empty paths
             name => {
                 if !path.is_empty() {
-                    path.push('/');
+                    path.push(separator);
                 }
                 path.push_str(parse_str_nilterm(name, false, false).as_ref())
             }
@@ -557,7 +545,6 @@ pub(super) fn parse_str_nilterm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::MAIN_SEPARATOR;
 
     fn parse_filename(data: &[u8]) -> Cow<'_, str> {
         parse_str_nilterm(data, false, false)
@@ -572,6 +559,12 @@ mod tests {
 
    #[test]
     fn path_parser_works() {
+        fn parse_pathname(data: &[u8]) -> PathBuf {
+            let mut path = String::new();
+            parse_pathname_append(MAIN_SEPARATOR, data, &mut path);
+            path.into()
+        }
+
         assert_eq!("", parse_filename(b""));
         assert_eq!("Hello World!", parse_filename(b"Hello World!"));
         assert!(std::path::is_separator('/'));
@@ -587,116 +580,134 @@ mod tests {
         assert_eq!("He/llo", parse_str_nilterm(b"He/llo\x00World\xff", true, true));
         assert_eq!("He/llo%00World%ff", parse_str_nilterm(b"He/llo\x00World\xff", false, true));
         assert_eq!("_Hello%1fWorld%80", parse_filename(b"/Hello\x1fWorld\x80"));
-        let mut path = PathBuf::new();
-        parse_pathname(b"", &mut path);
+        let path = parse_pathname(b"");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(b"/", &mut path);
+        let path = parse_pathname(b"/");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"\", &mut path);
+        let path = parse_pathname(br"\");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br".", &mut path);
+        let path = parse_pathname(b"\xFF");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"..", &mut path);
+        let path = parse_pathname(b"//");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"./..", &mut path);
+        let path = parse_pathname(br"\\");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br".\..", &mut path);
+        let path = parse_pathname(b"\xFF\xFF");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"/..\./", &mut path);
+        let path = parse_pathname(br".");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"\../.\", &mut path);
+        let path = parse_pathname(br"..");
         assert!(path.is_relative());
         assert_eq!("", path.to_str().unwrap());
-        parse_pathname(br"foo/bar\baz", &mut path);
+        let path = parse_pathname(br"./..");
+        assert!(path.is_relative());
+        assert_eq!("", path.to_str().unwrap());
+        let path = parse_pathname(br".\..");
+        assert!(path.is_relative());
+        assert_eq!("", path.to_str().unwrap());
+        let path = parse_pathname(br"/..\./");
+        assert!(path.is_relative());
+        assert_eq!("", path.to_str().unwrap());
+        let path = parse_pathname(br"\../.\");
+        assert!(path.is_relative());
+        assert_eq!("", path.to_str().unwrap());
+        let path = parse_pathname(br"foo/bar\baz");
         assert!(path.is_relative());
         let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
         assert_eq!(expect, path.to_str().unwrap());
-        path.clear();
-        parse_pathname(br"\foo/bar\baz/", &mut path);
+        let path = parse_pathname(br"\foo/bar\baz/");
         assert!(path.is_relative());
         let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
         assert_eq!(expect, path.to_str().unwrap());
-        path.clear();
-        parse_pathname(br"/foo\bar/baz\", &mut path);
+        let path = parse_pathname(br"/foo\bar/baz\");
         assert!(path.is_relative());
         let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
         assert_eq!(expect, path.to_str().unwrap());
-        path.clear();
-        parse_pathname(b"foo\xffbar\xffbaz", &mut path);
+        let path = parse_pathname(b"foo\xffbar\xff\xffbaz");
         assert!(path.is_relative());
         let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
         assert_eq!(expect, path.to_str().unwrap());
-        path.clear();
-        parse_pathname(b"\xfffoo\xffb\x91ar\xffbaz\xff", &mut path);
+        let path = parse_pathname(b"\xfffoo\xffb\x91ar\xff\xffbaz\xff");
         assert!(path.is_relative());
         let expect = format!("foo{}b%91ar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
         assert_eq!(expect, path.to_str().unwrap());
-        path.clear();
     }
 
     #[test]
     fn path_parser_to_str_works() {
-        let mut path = String::new();
-        parse_pathname_to_str(b"", &mut path);
+        fn parse_pathname_to_str(data: &[u8]) -> String {
+            let mut path = String::new();
+            parse_pathname_append('/', data, &mut path);
+            path
+        }
+
+        let path = parse_pathname_to_str(b"");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(b"/", &mut path);
+        let path = parse_pathname_to_str(b"/");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"\", &mut path);
+        let path = parse_pathname_to_str(br"\");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br".", &mut path);
+        let path = parse_pathname_to_str(b"\xFF");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"..", &mut path);
+        let path = parse_pathname_to_str(b"//");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"./..", &mut path);
+        let path = parse_pathname_to_str(br"\\");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br".\..", &mut path);
+        let path = parse_pathname_to_str(b"\xFF\xFF");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"/..\./", &mut path);
+        let path = parse_pathname_to_str(br".");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"\../.\", &mut path);
+        let path = parse_pathname_to_str(br"..");
         assert!(!path.starts_with('/'));
         assert_eq!("", &path);
-        parse_pathname_to_str(br"foo/bar\baz", &mut path);
+        let path = parse_pathname_to_str(br"./..");
+        assert!(!path.starts_with('/'));
+        assert_eq!("", &path);
+        let path = parse_pathname_to_str(br".\..");
+        assert!(!path.starts_with('/'));
+        assert_eq!("", &path);
+        let path = parse_pathname_to_str(br"/..\./");
+        assert!(!path.starts_with('/'));
+        assert_eq!("", &path);
+        let path = parse_pathname_to_str(br"\../.\");
+        assert!(!path.starts_with('/'));
+        assert_eq!("", &path);
+        let path = parse_pathname_to_str(br"foo/bar\baz");
         assert!(!path.starts_with('/'));
         let expect = "foo/bar/baz";
         assert_eq!(expect, &path);
-        path.clear();
-        parse_pathname_to_str(br"\foo/bar\baz/", &mut path);
+        let path = parse_pathname_to_str(br"\foo/bar\baz/");
         assert!(!path.starts_with('/'));
         let expect = "foo/bar/baz";
         assert_eq!(expect, &path);
-        path.clear();
-        parse_pathname_to_str(br"/foo\bar/baz\", &mut path);
+        let path = parse_pathname_to_str(br"/foo\bar/baz\");
         assert!(!path.starts_with('/'));
         let expect = "foo/bar/baz";
         assert_eq!(expect, &path);
-        path.clear();
-        parse_pathname_to_str(b"foo\xffbar\xffbaz", &mut path);
+        let path = parse_pathname_to_str(b"foo\xffbar\xff\xffbaz");
         assert!(!path.starts_with('/'));
         let expect = "foo/bar/baz";
         assert_eq!(expect, &path);
-        path.clear();
-        parse_pathname_to_str(b"\xfffoo\xffb\x91ar\xffbaz\xff", &mut path);
+        let path = parse_pathname_to_str(b"\xfffoo\xffb\x91ar\xff\xffbaz\xff");
         assert!(!path.starts_with('/'));
         let expect = "foo/b%91ar/baz";
         assert_eq!(expect, &path);
-        path.clear();
     }
 
     #[test]

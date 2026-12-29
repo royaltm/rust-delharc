@@ -820,9 +820,32 @@ mod tests {
         assert_eq!(io::Error::from(err).kind(), io::ErrorKind::UnexpectedEof);
 
         let rdlimit = PhonySeek.take(u64::MAX);
-        reader.begin_with_header_and_decoder(header,
+        reader.begin_with_header_and_decoder(header.clone(),
                     DecoderAny::new_from_compression(CompressionMethod::Lh0, rdlimit));
         let err = reader.next_file().unwrap_err();
+        assert_eq!(io::Error::from(err).kind(), io::ErrorKind::UnexpectedEof);
+
+        struct OvflowSeek;
+        impl io::Read for OvflowSeek {
+            fn read(&mut self, _buf: &mut[u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+        }
+
+        assert_eq!(OvflowSeek.read_all(&mut []).unwrap(), 0);
+
+        impl io::Seek for OvflowSeek {
+            fn seek(&mut self, _style: io::SeekFrom) -> io::Result<u64> {
+                Ok(1)
+            }
+        }
+
+        let rdlimit = OvflowSeek.take(u64::MAX);
+        let mut reader = LhaDecodeReader::<OvflowSeek>::default();
+        reader.begin_with_header_and_decoder(header,
+                    DecoderAny::new_from_compression(CompressionMethod::Lh0, rdlimit));
+        let err = reader.seek_next_file().unwrap_err();
+        assert!(reader.take_inner().is_none());
         assert_eq!(io::Error::from(err).kind(), io::ErrorKind::UnexpectedEof);
 
         let mut data: &[u8] = &[];

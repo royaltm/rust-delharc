@@ -36,6 +36,16 @@ delharc = "0.8"
 For more information, please see the [Documentation][Docs Link].
 
 
+Security
+--------
+
+As stated [here](#what-it-doesnt-do), this library does not enforce filesystem security policies on behalf of its consumers.
+
+If you are implementing an unarchiver or otherwise creating files or directories based on the contents of an archive, exercise particular caution when performing filesystem operations involving untrusted archive entries.
+
+At a minimum, familiarize yourself with the **Security** section of the documentation for [`LhaHeader::parse_pathname`](https://docs.rs/delharc/latest/delharc/header/struct.LhaHeader.html#method.parse_pathname).
+
+
 No std
 ------
 
