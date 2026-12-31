@@ -21,7 +21,7 @@ You may include or opt out of some of the compression decoders:
 
 ```toml
 [dependencies.delharc]
-version = "0.8"
+version = "0.9"
 default-features = false
 features = ["std", "lh1"] # select desired features
 ```

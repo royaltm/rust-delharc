@@ -30,7 +30,7 @@ Add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-delharc = "0.8"
+delharc = "0.9"
 ```
 
 For more information, please see the [Documentation][Docs Link].
@@ -49,12 +49,12 @@ At a minimum, familiarize yourself with the **Security** section of the document
 No std
 ------
 
-Since version 0.6, `delharc` can be used without the `std` library. In this instance the `alloc`
+Since version `0.6`, `delharc` can be used without the `std` library. In this instance the `alloc`
 external crate will be required instead.
 
 ```toml
 [dependencies.delharc]
-version = "0.8"
+version = "0.9"
 default-features = false
 features = ["lh1", "lz", "pm"] # select desired features
 ```
@@ -82,7 +82,14 @@ Now, when using `default-features = false` the `std` feature needs to be added b
 Upgrading
 ---------
 
-A lot has happened in version `0.8`, including some **breaking** changes. Please consult the [CHANGELOG](CHANGELOG.md) for the full list of updates.
+Version `0.9` introduces two major **breaking changes**:
+
+* A safer and more precisely defined API for parsing archive pathnames.
+* Replacement of the [chrono] dependency with [jiff], with optional support for chrono types via the `chrono-compat` feature.
+
+Version `0.8` also introduced numerous **breaking changes**.
+
+Please consult the [CHANGELOG](CHANGELOG.md) for the full list of updates.
 
 
 Rust Version
@@ -126,3 +133,5 @@ at your option.
 [rustc version link]: https://github.com/royaltm/rust-delharc#rust-version
 [rustc version img]: https://img.shields.io/badge/rustc-1.95+-lightgray.svg
 [Simon Howard]: https://github.com/fragglet
+[chrono]: https://crates.io/crates/chrono
+[jiff]: https://crates.io/crates/jiff
