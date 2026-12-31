@@ -906,7 +906,7 @@ mod tests {
         assert_eq!(header.parse_os_type().unwrap(), OsType::Generic);
         assert!(!header.is_directory());
         assert!(!header.compression_method().unwrap().is_compressed());
-        assert_eq!(header.parse_pathname_to_str(), "test/test");
+        assert_eq!(header.parse_pathname_display(), "test/test");
         assert_eq!(header.file_crc, u16::MAX);
 
         static HEADER_1: &[u8] = {
@@ -924,7 +924,7 @@ mod tests {
             assert_eq!(header.parse_os_type().unwrap(), OsType::Java);
             assert!(!header.compression_method().unwrap().is_compressed());
             assert!(!header.is_directory());
-            assert_eq!(header.parse_pathname_to_str(), "test/test");
+            assert_eq!(header.parse_pathname_display(), "test/test");
             assert_eq!(header.file_crc, 0);
         }
         assert!(matches!(reader.get_decoder().unwrap(), &DecoderAny::PassthroughDecoder(..))); 
@@ -975,7 +975,7 @@ mod tests {
             assert!(!header.is_directory());
             assert_eq!(header.parse_os_type().unwrap(), OsType::Java);
             assert!(!header.compression_method().unwrap().is_compressed());
-            assert_eq!(header.parse_pathname_to_str(), concat!(
+            assert_eq!(header.parse_pathname_to_string(), concat!(
                 "use a filename header as a substitute for the filename field when ",
                 "byte count of filename is in excess of the foregoing restriction"));
             assert_eq!(header.file_crc, 0);

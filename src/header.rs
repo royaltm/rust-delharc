@@ -76,6 +76,64 @@ pub struct LhaHeader {
     pub extra_headers: Box<[u8]>,
 }
 
+/// This trait is used by [`LhaHeader::append_pathname()`] to determine how to
+/// convert file paths.
+///
+/// # Note
+/// For this trait to be implemented soundly `Self::is_separator(Self::SEPARATOR)`
+/// must return `true`.
+pub trait PathOptions {
+    /// The destination separator of path components.
+    ///
+    /// # Note
+    /// `Self::is_separator(Self::SEPARATOR)` must return `true`.
+    const SEPARATOR: char = '/';
+    /// The character used to replace separator characters found in the
+    /// original file name. See [`Self::is_separator()`].
+    const REPLACEMENT: char = '_';
+    /// The character preceding the forbidden ASCII character encoded
+    /// as a hexadecimal code. See [`Self::is_forbidden()`].
+    const CODE_PREFIX: char = '%';
+    /// Determines whether the character is one of the permitted path
+    /// separators for the destination platform.
+    ///
+    /// When converting path components, including a file name, any character
+    /// for which this function returns `true` will be replaced with a
+    /// [`Self::REPLACEMENT`] character.
+    ///
+    /// # Note
+    /// `Self::is_separator(Self::SEPARATOR)` must return `true`.
+    fn is_separator(c: char) -> bool {
+        c == Self::SEPARATOR
+    }
+    /// Determines whether the ASCII character is forbidden in a path component
+    /// on the destination platform.
+    ///
+    /// When converting path components, including a file name, any character
+    /// for which this function returns `true` will be replaced with a
+    /// [`Self::CODE_PREFIX`] character followed by the hexadecimal code of the
+    /// original character.
+    ///
+    /// # Note
+    /// This function should only check for ASCII codes between `0x20` and not
+    /// including `0x7F`. Codes outside of this range are converted by default.
+    fn is_forbidden(_c: &u8) -> bool {
+        false
+    }
+}
+
+/// This object implements [`PathOptions`] with '/' as the only path separator,
+/// '_' as the separator replacement and '%' as the code prefix. Otherwise, all
+/// printable ASCII characters are allowed in path components.
+#[derive(Clone, Copy)]
+pub struct DefaultPathOptions;
+
+#[cfg(any(unix, windows))]
+#[cfg_attr(docsrs, doc(cfg(any(unix, windows))))]
+/// This object implements [`PathOptions`] for the current platform.
+#[derive(Clone, Copy)]
+pub struct PlatformPathOptions;
+
 impl Default for LhaHeader {
     fn default() -> Self {
         LhaHeader {
@@ -195,36 +253,38 @@ impl LhaHeader {
     pub fn compression_method(&self) -> Result<CompressionMethod, UnrecognizedCompressionMethod> {
         CompressionMethod::try_from(&self.compression)
     }
-    /// Attempt to parse the `filename` field and search extended headers for
-    /// the "directory" and a "file name" extra header and return a complete
-    /// path to the file or a directory.
+    /// Search for the "directory" and a "file name" extra headers or parse the
+    /// [`LhaHeader::filename`] field and return a complete path to the file or
+    /// a directory, using separators depending on the current platform.
     ///
     /// This function converts all non-ASCII or control characters to "`%xx`"
     /// sequences and all system specific directory separator characters to "`_`"
     /// in file names.
     ///
-    /// Malicious path components, like `..`, `.` or `//` are stripped from the
-    /// path names.
+    /// Malicious path components, like `..`, `.` or repeated separators (`//`)
+    /// are stripped from the path names.
     ///
-    /// If the `filename` field is empty, but there exists a non-empty directory
-    /// header, the returned path will end with the directory separator. This
-    /// may indicate that the entry was intended as a directory, but other
-    /// fields, like the size and compression field should also be consulted.
+    /// The returned path will end with the directory separator if either:
+    /// * the [`LhaHeader::filename`] field is empty, and the "file name" extra
+    ///   header is missing or empty, but there exists a non-empty "directory"
+    ///   header,
+    /// * the [`LhaHeader::filename`] field is non-empty and ends with a
+    ///   separator and the "file name" extra header is missing or empty.
+    ///
+    /// This may indicate that the entry was intended as a directory, but other
+    /// fields, like the size and compression field should also be consulted
+    /// before making decision on the type of this entry.
     ///
     /// # Notes
     ///
     /// * If the path name could not be found the returned `PathBuf` will be empty.
-    /// * Some filesystems may still reject the file or path names if path names
-    ///   include some forbidden characters, e.g. `?` or `*` on `Windows`.
-    /// * This method makes its best effort to return a non-absolute path name,
+    /// * This method makes its best effort to return non-absolute path names,
     ///   however it is not guaranteed. See [Security](#security) before using
     ///   the path to create a file or a directory.
     /// * If the archive OS is [`OsType::Amiga`] or is level 0 header the file
-    ///   name parsing terminates before the `nul` character.
-    ///
-    /// It is known that some early Amiga archivers created a directory entry
-    /// with `-lh0-` and not `-lhd-` compression type. In this instance the
-    /// returned path from this function  will end with a directory separator.
+    ///   name parsing terminates before the first `nul` character.
+    /// * On `Windows` each `:` character is converted to `_` and any illegal
+    ///   (`?*<>"|`) character is converted to a "`%xx`" sequence.
     ///
     /// To check if the [`Path`] ends with a directory separator, call
     /// [`Path::has_trailing_sep()`] or you can polyfill the function until
@@ -255,16 +315,18 @@ impl LhaHeader {
     /// discards that directory. The same happens with `/file.txt`, except that
     /// the drive of the output directory is kept.
     ///
-    /// Instead, accept only the paths which consist solely of [`Component::Normal`]
-    /// components:
+    /// While this method strips root directory separators and on **Windows**
+    /// converts `:` characters to `_`, users still should only accept paths
+    /// which consist solely of [`Component::Normal`] components:
     ///
     /// ```
     /// use std::path::{Component, Path};
     ///
     /// fn is_path_safe(output_path: &Path) -> bool {
-    ///     !output_path.is_absolute() &&
-    ///         output_path.components().all(|c|
-    ///             matches!(c, Component::Normal(_)))
+    ///     !output_path.as_os_str().is_empty() &&
+    //          !output_path.is_absolute() &&
+    ///             output_path.components().all(|c|
+    ///                 matches!(c, Component::Normal(_)))
     /// }
     ///
     /// assert!(is_path_safe(Path::new("docs/readme.txt")));
@@ -274,62 +336,195 @@ impl LhaHeader {
     /// assert!(!is_path_safe(Path::new("C:file.txt")));
     /// ```
     ///
-    /// On `Windows` some characters are forbidden or have a special meaning in
-    /// file names. The easiest way to sanitize the path name further is to replace
-    /// all of them with a substitute character, such as `_`, before verifying it.
-    /// This also turns `C:file.txt` into a regular file name:
-    ///
-    /// ```
-    /// fn replace_forbidden(name: &str) -> String {
-    ///     name.replace([':', '?', '*', '<', '>', '"', '|'], "_")
-    /// }
-    ///
-    /// assert_eq!(replace_forbidden("C:file.txt"), "C_file.txt");
-    /// assert_eq!(replace_forbidden("docs/C:/what?.txt"), "docs/C_/what_.txt");
-    /// ```
-    ///
     /// None of this detects symbolic links already present in the output
     /// directory, existing files, or reserved names, e.g. `NUL` on `Windows`.
     ///
     /// # `no_std`
     ///
-    /// This method is only available with `std` feature enabled.
+    /// This method is only available with `std` feature enabled and only on
+    /// `unix` and `windows` platforms.
+    ///
+    /// Otherwise, [`LhaHeader::parse_pathname_to_string()`] can be used instead.
     ///
     /// [`Path`]: std::path::Path
     /// [`Path::has_trailing_sep()`]: std::path::Path::has_trailing_sep()
     /// [`Path::is_absolute()`]: std::path::Path::is_absolute()
     /// [`Component::Normal`]: std::path::Component::Normal
-    #[cfg(feature = "std")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+    #[cfg(all(feature = "std", any(unix, windows)))]
+    #[cfg_attr(docsrs, doc(cfg(all(feature = "std", any(unix, windows)))))]
     pub fn parse_pathname(&self) -> PathBuf {
-        parse_pathname_with_sep(self, MAIN_SEPARATOR).into()
+        self.parse_pathname_to_string().into()
     }
-    /// Attempt to parse the `filename` field and search extended headers for
-    /// the "directory" and a "file name" extra header and return a complete
-    /// path to the file or a directory, separated by '`/`' characters.
-    /// 
-    /// This method is like [`LhaHeader::parse_pathname`] but will return a
-    /// `String` instead of a `PathBuf` and can be used without the `std`
-    /// feature enabled.
+    /// New code should use [`LhaHeader::parse_pathname_display()`] instead.
     ///
-    /// If the `filename` field is empty, but there exists a non-empty directory
-    /// header, the returned path will end with the '`/`' character. This
-    /// may indicate that the entry was intended as a directory, but other
-    /// fields, like the size and compression field should also be consulted.
+    /// Search for the "directory" and a "file name" extra headers or parse the
+    /// [`LhaHeader::filename`] field and return a complete path to the file or
+    /// a directory, separated by '`/`' characters.
+    ///
+    /// [`LhaHeader::parse_pathname_to_string()`] is a similar method but returns
+    /// the same results as [`LhaHeader::parse_pathname()`] and is platform
+    /// dependent.
+    #[deprecated(
+        since = "0.9.0",
+        note = "Use `parse_pathname_display` instead"
+    )]
+    #[inline(always)]
+    pub fn parse_pathname_to_str(&self) -> String {
+        self.parse_pathname_display()
+    }
+    /// Search for the "directory" and a "file name" extra headers or parse the
+    /// [`LhaHeader::filename`] field and return a complete path to the file or
+    /// a directory, using separators depending on the current platform.
+    ///
+    /// The returned path contents matches exactly the result returned from
+    /// [`LhaHeader::parse_pathname()`] with a different result type.
+    ///
+    /// This function is only available on `unix` or `windows` platforms,
+    /// however `std` feature is not required.
+    ///
+    /// # Security
+    ///
+    /// Please consult [`LhaHeader::parse_pathname()`] for the details on `unix`
+    /// and `windows` platforms.
+    ///
+    /// For other platforms, please see [`LhaHeader::append_pathname()`].
+    #[cfg(any(unix, windows))]
+    #[cfg_attr(docsrs, doc(cfg(any(unix, windows))))]
+    pub fn parse_pathname_to_string(&self) -> String {
+        let mut path = String::new();
+        self.append_pathname::<PlatformPathOptions>(&mut path);
+        path
+    }
+    /// Search for the "directory" and a "file name" extra headers or parse the
+    /// [`LhaHeader::filename`] field and return a complete path to the file or
+    /// a directory, separated by '`/`' characters.
+    ///
+    /// The returned path contents is independent from the current platform and
+    /// **can be incompatible** with the current platform.
+    ///
+    /// This method should be used primarily to present the archive content
+    /// rather than extracting it.
+    ///
+    /// For the platform compatible path, users should call [`LhaHeader::parse_pathname`]
+    /// or [`LhaHeader::parse_pathname_to_string`] instead on `unix` and `windows`
+    /// platforms.
+    ///
+    /// For other platforms, please see [`LhaHeader::append_pathname()`].
+    pub fn parse_pathname_display(&self) -> String {
+        let mut path = String::new();
+        self.append_pathname::<DefaultPathOptions>(&mut path);
+        path
+    }
+    /// Search for the "directory" and a "file name" extra headers or parse the
+    /// [`LhaHeader::filename`] field, build a complete path to the file or
+    /// a directory using provided configuration and append the result to `out`.
+    ///
+    /// The existing content of `out` is not cleared.
+    ///
+    /// The path components will be separated using [`PathOptions::SEPARATOR`]
+    /// characters.
+    ///
+    /// Use [`DefaultPathOptions`] as `P` for compatibility with
+    /// [`LhaHeader::parse_pathname_display()`].
+    ///
+    /// On `unix` or `windows` `std` platform callers can use
+    /// [`PlatformPathOptions`] for compatibility with [`LhaHeader::parse_pathname`]
+    /// and [`LhaHeader::parse_pathname_to_string`].
+    ///
+    /// Otherwise, users can implement their own [`PathOptions`] object
+    /// to customize the file path conversion.
+    ///
+    /// This function converts all non-ASCII, control or forbidden characters
+    /// to [`PathOptions::CODE_PREFIX`] + "`xx`" sequences and all system
+    /// specific directory separator characters to [`PathOptions::REPLACEMENT`]
+    /// in file names.
+    ///
+    /// Malicious path components, like `..`, `.` or repeated separators are
+    /// stripped from the path names.
+    ///
+    /// The returned path will end with the directory separator if either:
+    /// * the [`LhaHeader::filename`] field is empty, and the "file name" extra
+    ///   header is missing or empty, but there exists a non-empty "directory"
+    ///   header,
+    /// * the [`LhaHeader::filename`] field is non-empty and ends with a
+    ///   separator and the "file name" extra header is missing or empty.
+    ///
+    /// This may indicate that the entry was intended as a directory, but other
+    /// fields, like the size and compression field should also be consulted
+    /// before making decision on the type of this entry.
+    ///
+    /// # Notes
+    ///
+    /// * If the path name could not be found nothing will be appended to `out`.
+    /// * This method makes its best effort to append non-absolute path names,
+    ///   however it is not guaranteed. See [Security](#security) before using
+    ///   the path to create a file or a directory.
+    /// * If the archive OS is [`OsType::Amiga`] or is level 0 header the file
+    ///   name parsing terminates before the first `nul` character.
     ///
     /// # Security
     ///
     /// The returned path comes from the archive and should not be trusted. This
     /// method does not guarantee that the path is safe to use on the file system
-    /// of the target OS, and the path may contain drive names, e.g. `"D:evil.txt"`.
-    /// It is up to the program that creates files to verify it.
+    /// of the target OS. It is up to the program that creates files to verify it.
     ///
-    /// Before creating a file or a directory, replace the characters forbidden on
-    /// the target OS, convert the string to a `Path` and verify it, as shown in the
-    /// "Security" section of [`LhaHeader::parse_pathname`]. Do not split the string
-    /// and push its parts to the output path one by one.
-    pub fn parse_pathname_to_str(&self) -> String {
-        parse_pathname_with_sep(self, '/')
+    /// See also "Security" section of [`LhaHeader::parse_pathname`] for more
+    /// information.
+    pub fn append_pathname<P: PathOptions>(&self, out: &mut String) {
+        let mut raw_filename: &[u8] = b""; /* extra header filename */
+        for header in self.iter_extra() {
+            match header {
+                [EXT_HEADER_FILENAME, data @ ..] => {
+                    raw_filename = if self.parse_os_type() == Ok(OsType::Amiga) {
+                        split_data_at_nil_or_end(data).0
+                    }
+                    else {
+                        data
+                    };
+                },
+                [EXT_HEADER_PATH, data @ ..] => {
+                    parse_pathname_append::<P>(data, out)
+                }
+                _ => {}
+            }
+        }
+        if raw_filename.is_empty() {
+            let data = if self.filename.is_empty() {
+                if !out.is_empty() {
+                    out.push(P::SEPARATOR); /* end the path with a separator */
+                }
+                return
+            }
+            else if let Ok(os_type) = self.parse_os_type() &&
+                (os_type == OsType::Amiga ||
+                    (self.level == 0 && os_type == OsType::Generic))
+            {
+                split_data_at_nil_or_end(&self.filename).0
+            }
+            else {
+                &self.filename
+            };
+
+            parse_pathname_append::<P>(data, out);
+
+            // level 0|1 filename field ends with / ?
+            if !out.is_empty() &&
+               let Some(&last) = data.last() && is_dir_separator(last.into())
+            {
+                out.push(P::SEPARATOR); /* end the path with a separator */
+            }
+        }
+        else {
+            match raw_filename {
+                b"."|b".." => {} /* ignore malicious file name */
+                comp => {
+                    if !out.is_empty() {
+                        out.push(P::SEPARATOR);
+                    }
+                    raw_field_path_component_push::<P>(comp, out);
+                }
+            }
+        }
     }
     /// Attempts to find and return the file comment field in extended header data.
     ///
@@ -352,7 +547,7 @@ impl LhaHeader {
                     raw_filename = data;
                 },
                 [EXT_HEADER_COMMENT|EXT_HEADER_METADATA, data @ ..] => {
-                    let comment = parse_str_nilterm(data, false, true);
+                    let comment = raw_field_to_string(data);
                     if !comment.is_empty() {
                         return Some(comment)
                     }
@@ -361,7 +556,7 @@ impl LhaHeader {
             }
         }
         if self.compression.starts_with(b"-pm") && !self.extended_area.is_empty() {
-            let comment = parse_str_nilterm(&self.extended_area, false, true);
+            let comment = raw_field_to_string(&self.extended_area);
             (!comment.is_empty()).then_some(comment)
         }
         else if let Ok(os_type) = self.parse_os_type() &&
@@ -370,7 +565,7 @@ impl LhaHeader {
         {
             split_data_at_nil_or_end(raw_filename)
             .1
-            .map(|data| parse_str_nilterm(data, false, true))
+            .map(raw_field_to_string)
         }
         else {
             None
@@ -494,61 +689,6 @@ fn is_dir_separator(c: char) -> bool {
     matches!(c, '/'|'\\')
 }
 
-fn parse_pathname_with_sep(lha_head: &LhaHeader, separator: char) -> String {
-    let mut path = String::new();
-    let mut filename = Cow::Borrowed(""); /* extra header filename */
-    for header in lha_head.iter_extra() {
-        match header {
-            [EXT_HEADER_FILENAME, data @ ..] => {
-                let nilterm = lha_head.parse_os_type() == Ok(OsType::Amiga);
-                filename = parse_str_nilterm(data, nilterm, false);
-            },
-            [EXT_HEADER_PATH, data @ ..] => {
-                parse_pathname_append(separator, data, &mut path);
-            }
-            _ => {}
-        }
-    }
-    if filename.is_empty() {
-        let data = if lha_head.filename.is_empty() {
-            if !path.is_empty() {
-                path.push(separator); /* end the path with a separator */
-            }
-            return path
-        }
-        else if let Ok(os_type) = lha_head.parse_os_type() &&
-            (os_type == OsType::Amiga ||
-                (lha_head.level == 0 && os_type == OsType::Generic))
-        {
-            split_data_at_nil_or_end(&lha_head.filename).0
-        }
-        else {
-            &lha_head.filename
-        };
-
-        parse_pathname_append(separator, data, &mut path);
-
-        // level 0|1 filename field ends with / ?
-        if !path.is_empty() &&
-           let Some(&last) = data.last() && is_dir_separator(last.into())
-        {
-            path.push(separator); /* end the path with a separator */
-        }
-    }
-    else {
-        match filename.as_ref() {
-            "."|".." => {} /* ignore malicious file name */
-            fname => {
-                if !path.is_empty() {
-                    path.push(separator);
-                }
-                path.push_str(fname);
-            }
-        }
-    }
-    path
-}
-
 /// Returns a `jiff::civil::DateTime` on success from MS-DOS timestamp format.
 ///
 /// ```text
@@ -642,6 +782,7 @@ mod tests {
         assert_eq!(header.parse_os_type().unwrap(), OsType::Generic);
     }
 
+    #[cfg(all(feature = "std", any(unix, windows)))]
     #[cfg(feature = "std")]
     fn set_extra_headers(header: &mut LhaHeader, ext_headers: &[(u8, &[u8])]) {
         let mut ext = Vec::new();
@@ -664,7 +805,65 @@ mod tests {
         header.first_header_len = first_header_len.into();
     }
 
-    #[cfg(feature = "std")]
+    #[test]
+    fn path_options_works() {
+        assert_eq!(DefaultPathOptions::SEPARATOR, '/');
+        assert_eq!(DefaultPathOptions::REPLACEMENT, '_');
+        assert_eq!(DefaultPathOptions::CODE_PREFIX, '%');
+        assert!(DefaultPathOptions::is_separator('/'));
+        assert!(!DefaultPathOptions::is_separator('\\'));
+        assert!(!DefaultPathOptions::is_separator(':'));
+        for c in 0x20..0x7f {
+            if c == b'/' {
+                continue
+            }
+            assert!(!DefaultPathOptions::is_separator(c.into()));
+        }
+        for c in 0x20..0x7f {
+            assert!(!DefaultPathOptions::is_forbidden(&c));
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(PlatformPathOptions::SEPARATOR, '/');
+            assert_eq!(PlatformPathOptions::REPLACEMENT, '_');
+            assert_eq!(PlatformPathOptions::CODE_PREFIX, '%');
+            assert!(PlatformPathOptions::is_separator('/'));
+            assert!(!PlatformPathOptions::is_separator('\\'));
+            assert!(!PlatformPathOptions::is_separator(':'));
+            for c in 0x20..0x7f {
+                if c == b'/' {
+                    continue
+                }
+                assert!(!PlatformPathOptions::is_separator(c.into()));
+            }
+            for c in 0x20..0x7f {
+                assert!(!PlatformPathOptions::is_forbidden(&c));
+            }
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(PlatformPathOptions::SEPARATOR, '\\');
+            assert_eq!(PlatformPathOptions::REPLACEMENT, '_');
+            assert_eq!(PlatformPathOptions::CODE_PREFIX, '%');
+            assert!(PlatformPathOptions::is_separator('/'));
+            assert!(PlatformPathOptions::is_separator('\\'));
+            assert!(PlatformPathOptions::is_separator(':'));
+            for c in 0x20..0x7f {
+                if br"/\:".contains(&c) {
+                    continue
+                }
+                assert!(!PlatformPathOptions::is_separator(c.into()));
+            }
+            for c in 0x20..0x7f {
+                if br#""*<|>?"#.contains(&c) {
+                    continue
+                }
+                assert!(!PlatformPathOptions::is_forbidden(&c));
+            }
+        }
+    }
+
+    #[cfg(all(feature = "std", any(unix, windows)))]
     #[test]
     fn header_pathname_is_consistent() {
         let mut header = LhaHeader {
@@ -677,13 +876,17 @@ mod tests {
         let mut expected = String::new();
         expected.push_str("prefix");
         expected.push(std::path::MAIN_SEPARATOR);
+        #[cfg(unix)]
         expected.push_str("E:evil.txt");
+        #[cfg(windows)]
+        expected.push_str("E_evil.txt");
         let expected = expected;
         const TEST1_FILENAMES: &[&[u8]] = &[br"prefix\E:evil.txt", br"\prefix\E:evil.txt"];
         for &filename in TEST1_FILENAMES {
             header.filename = Box::from(filename);
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
-            assert_eq!(header.parse_pathname_to_str(), r"prefix/E:evil.txt".to_string());
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
         }
         const TEST1_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b"E:evil.txt"), (EXT_HEADER_PATH, b"prefix")],
@@ -695,10 +898,12 @@ mod tests {
         for &[a, b] in TEST1_HEADERS {
             set_extra_headers(&mut header, &[a, b]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
-            assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
             set_extra_headers(&mut header, &[b, a]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
-            assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
         }
 
         set_extra_headers(&mut header, &[(EXT_HEADER_FILENAME, b"E:evil\\twin.txt"), (EXT_HEADER_PATH, b"prefix")]);
@@ -708,10 +913,11 @@ mod tests {
         #[cfg(unix)]
         expected.push_str("E:evil\\twin.txt");
         #[cfg(windows)]
-        expected.push_str("E:evil_twin.txt");
+        expected.push_str("E_evil_twin.txt");
         let expected = expected;
         assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
-        assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil\twin.txt");
+        assert_eq!(header.parse_pathname_to_string(), expected);
+        assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil\twin.txt");
 
         let expected = "prefix";
         set_extra_headers(&mut header, &[]);
@@ -721,7 +927,8 @@ mod tests {
         for &filename in TEST2_FILENAMES {
             header.filename = Box::from(filename);
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), expected);
+            assert_eq!(&header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), expected);
         }
         const TEST2_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b".."), (EXT_HEADER_PATH, b"prefix")],
@@ -737,10 +944,12 @@ mod tests {
         for &[a, b] in TEST2_HEADERS {
             set_extra_headers(&mut header, &[a, b]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), expected);
+            assert_eq!(&header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), expected);
             set_extra_headers(&mut header, &[b, a]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), expected);
+            assert_eq!(&header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), expected);
         }
 
         let mut expected = String::new();
@@ -751,8 +960,9 @@ mod tests {
         const TEST3_FILENAMES: &[&[u8]] = &[br"\prefix\", br"prefix\", br"/prefix/", br"prefix/"];
         for &filename in TEST3_FILENAMES {
             header.filename = Box::from(filename);
-            assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
+            assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/");
         }
         const TEST3_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b""), (EXT_HEADER_PATH, b"prefix")],
@@ -763,11 +973,13 @@ mod tests {
         header.filename = Box::new([]);
         for &[a, b] in TEST3_HEADERS {
             set_extra_headers(&mut header, &[a, b]);
-            assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
+            assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/");
             set_extra_headers(&mut header, &[b, a]);
-            assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
-            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
+            assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
+            assert_eq!(header.parse_pathname_to_string(), expected);
+            assert_eq!(&header.parse_pathname_display(), r"prefix/");
         }
     }
 }

@@ -20,7 +20,7 @@ fn list_files<R: io::Read + io::Seek>(file: R) -> io::Result<()> {
     let mut date_time = String::with_capacity(23);
     loop {
         let header = lha_reader.header();
-        let filename = header.parse_pathname_to_str();
+        let filename = header.parse_pathname_display();
         // let compression = header.compression_method().ok();
         let os_type = header.parse_os_type()?;
         let perm = header.parse_unix_permissions();

@@ -54,7 +54,7 @@ fn extract_to_stdout<R: Read, P: AsRef<str>>(
     let mut buf = [0u8; 1024];
     loop {
         let header = lha_reader.header();
-        let filename = header.parse_pathname_to_str();
+        let filename = header.parse_pathname_to_string();
 
         eprintln!("  Path: {:?} modified: {} ", filename, header.parse_last_modified());
         eprintln!("----------------------------------------------------------------");

@@ -470,65 +470,121 @@ pub(super) fn split_data_at_nil_or_end(data: &[u8]) -> (&[u8], Option<&[u8]>) {
     }
 }
 
-pub(super) fn parse_pathname_append(separator: char, data: &[u8], path: &mut String) {
+impl PathOptions for DefaultPathOptions {}
+
+#[cfg(all(feature = "std", unix))]
+impl PathOptions for PlatformPathOptions {
+    const SEPARATOR: char = MAIN_SEPARATOR;
+    #[inline(always)]
+    fn is_separator(c: char) -> bool {
+        std::path::is_separator(c)
+    }
+}
+
+#[cfg(all(not(feature = "std"), unix))]
+impl PathOptions for PlatformPathOptions {
+    const SEPARATOR: char = '/';
+    #[inline(always)]
+    fn is_separator(c: char) -> bool {
+        c == '/'
+    }
+}
+
+#[cfg(windows)]
+const WINDOWS_FORBIDDEN: &[u8] = br#"?*<>"|"#;
+
+#[cfg(all(feature = "std", windows))]
+impl PathOptions for PlatformPathOptions {
+    const SEPARATOR: char = MAIN_SEPARATOR;
+    #[inline(always)]
+    fn is_separator(c: char) -> bool {
+        std::path::is_separator(c) || c == ':'
+    }
+
+    #[inline(always)]
+    fn is_forbidden(c: &u8) -> bool {
+        WINDOWS_FORBIDDEN.contains(c)
+    }
+}
+
+#[cfg(all(not(feature = "std"), windows))]
+impl PathOptions for PlatformPathOptions {
+    const SEPARATOR: char = '\\';
+    #[inline(always)]
+    fn is_separator(c: char) -> bool {
+        c.is_ascii() && br#"/\:"#.contains(&(c as u8))
+    }
+
+    #[inline(always)]
+    fn is_forbidden(c: &u8) -> bool {
+        WINDOWS_FORBIDDEN.contains(c)
+    }
+}
+
+pub(super) fn parse_pathname_append<P: PathOptions>(data: &[u8], path: &mut String) {
     path.reserve(data.len());
     // split by all possible path separators
     for part in data.split(|&c| matches!(c, 0xFF|b'/'|b'\\')) {
         match part {
             b"."|b".."|[] => {} // ignore malicious and empty paths
-            name => {
+            comp => {
                 if !path.is_empty() {
-                    path.push(separator);
+                    path.push(P::SEPARATOR);
                 }
-                path.push_str(parse_str_nilterm(name, false, false).as_ref())
+                raw_field_path_component_push::<P>(comp, path);
             }
         }
     }
 }
 
-#[inline(always)]
-pub(super) fn is_separator(c: char) -> bool {
-    #[cfg(feature = "std")]
-    {
-        std::path::is_separator(c)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        matches!(c, '/'|'\\')
+/// Ensure field contains only allowed characters or convert according to PathOptions
+/// and push to `out`.
+pub(super) fn raw_field_path_component_push<P: PathOptions>(data: &[u8], out: &mut String) {
+    let index = data.iter().position(|c|
+            !(0x20..0x7f).contains(c)
+            || P::is_forbidden(c)
+            || P::is_separator(*c as char)
+        ).unwrap_or(data.len());
+
+    let (head, rest) = data.split_at(index);
+    out.reserve(head.len().saturating_add(rest.len().saturating_mul(3)));
+    // SAFETY: head was validated to contain ASCII-only characters
+    out.push_str(unsafe {
+        core::str::from_utf8_unchecked(head)
+    });
+    for byte in rest.iter() {
+        if !(0x20..0x7f).contains(byte) || P::is_forbidden(byte) {
+            write!(out, "{}{byte:02x}", P::CODE_PREFIX).unwrap();
+        }
+        else {
+            let c = *byte as char;
+            if P::is_separator(c) {
+                out.push(P::REPLACEMENT);
+            }
+            else {
+                out.push(c);
+            }
+        }
     }
 }
 
-pub(super) fn parse_str_nilterm(
-        data: &[u8], nilterm: bool, ignore_sep: bool
-    ) -> Cow<'_, str>
-{
-    if let Some(index) = data.iter().position(|&c|
-            !(0x20..0x7f).contains(&c) ||
-            (!ignore_sep && is_separator(c as char))
-        )
+/// Ensure field contains only ASCII characters or replace non-ASCII with %HH
+pub(super) fn raw_field_to_string(data: &[u8]) -> Cow<'_, str> {
+    if let Some(index) = data.iter().position(|c| !(0x20..0x7f).contains(c))
     {
-        let mut out = String::with_capacity(data.len()*3);
         let (head, rest) = data.split_at(index);
+        let mut out = String::with_capacity(head.len().saturating_add(rest.len().saturating_mul(3)));
         // SAFETY: head was validated to contain ASCII-only characters
         out.push_str(unsafe {
             core::str::from_utf8_unchecked(head)
         });
         for byte in rest.iter() {
             match byte {
-                0 if nilterm => break,
                 0x00..=0x1f|
                 0x7f..=0xff => {
-                    write!(out, "%{:02x}", byte).unwrap();
+                    write!(out, "%{byte:02x}").unwrap();
                 }
-                &ch => {
-                    let c = ch as char;
-                    if !ignore_sep && is_separator(c) {
-                        out.push('_');
-                    }
-                    else {
-                        out.push(c);
-                    }
-                }
+                &ch => out.push(ch as char),
             }
         }
         Cow::Owned(out)
@@ -541,13 +597,51 @@ pub(super) fn parse_str_nilterm(
     }
 }
 
-#[cfg(feature = "std")]
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn parse_filename(data: &[u8]) -> Cow<'_, str> {
-        parse_str_nilterm(data, false, false)
+    #[test]
+    fn filename_parser_works() {
+        fn parse_filename<P: PathOptions>(data: &[u8]) -> String {
+            let mut out = String::new();
+            raw_field_path_component_push::<P>(data, &mut out);
+            out
+        }
+        assert_eq!("", parse_filename::<DefaultPathOptions>(b""));
+        assert_eq!("Hello World!", parse_filename::<DefaultPathOptions>(b"Hello World!"));
+        assert_eq!("_Hello_World_", parse_filename::<DefaultPathOptions>(b"/Hello/World/"));
+        assert_eq!(r"\Hello_\World\", parse_filename::<DefaultPathOptions>(br"\Hello/\World\"));
+        #[cfg(windows)]
+        {
+            assert_eq!("_Hello_World_", parse_filename::<PlatformPathOptions>(br"/Hello/World/"));
+            assert_eq!("_Hello_World_", parse_filename::<PlatformPathOptions>(br"\Hello\World\"));
+            assert_eq!("_Hello__World_", parse_filename::<PlatformPathOptions>(br"\Hello/\World\"));
+            assert_eq!("_%22%3cHello%3f%7c%2aWorld%2a%3e%22_", parse_filename::<PlatformPathOptions>(br#"/"<Hello?|*World*>"\"#));
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!("_Hello_World_", parse_filename::<PlatformPathOptions>(br"/Hello/World/"));
+            assert_eq!(r"\Hello\World\", parse_filename::<PlatformPathOptions>(br"\Hello\World\"));
+            assert_eq!(r"\Hello_\World\", parse_filename::<PlatformPathOptions>(br"\Hello/\World\"));
+            assert_eq!(r#"_"<Hello?|*World*>"\"#, parse_filename::<PlatformPathOptions>(br#"/"<Hello?|*World*>"\"#));
+        }
+        assert_eq!("Hello%00World%7f", parse_filename::<DefaultPathOptions>(b"Hello\x00World\x7f"));
+        assert_eq!("Hello%01World%ff", parse_filename::<DefaultPathOptions>(b"Hello\x01World\xff"));
+        assert_eq!("He_llo%00World%ff", parse_filename::<DefaultPathOptions>(b"He/llo\x00World\xff"));
+        assert_eq!("_Hello%1fWorld%80", parse_filename::<DefaultPathOptions>(b"/Hello\x1fWorld\x80"));
+    }
+
+    #[test]
+    fn raw_field_parser_works() {
+        assert_eq!(Cow::Borrowed(""), raw_field_to_string(b""));
+        assert_eq!(Cow::Borrowed("Constant Comment"), raw_field_to_string(b"Constant Comment"));
+        let res = raw_field_to_string(b"Constant\x00Comment");
+        assert_eq!("Constant%00Comment", res);
+        assert!(matches!(res, Cow::Owned(..)));
+        let res = raw_field_to_string(b"\x7fConstant\x1f\x20Comment\xff\x80");
+        assert_eq!("%7fConstant%1f Comment%ff%80", res);
+        assert!(matches!(res, Cow::Owned(..)));
     }
 
    #[test]
@@ -557,161 +651,83 @@ mod tests {
         assert_eq!((&[][..], Some(&b"Bar"[..])), split_data_at_nil_or_end(b"\x00Bar"));
     }
 
-   #[test]
+    #[cfg(any(unix, windows))]
+    #[test]
     fn path_parser_works() {
-        fn parse_pathname(data: &[u8]) -> PathBuf {
-            let mut path = String::new();
-            parse_pathname_append(MAIN_SEPARATOR, data, &mut path);
-            path.into()
-        }
-
-        assert_eq!("", parse_filename(b""));
-        assert_eq!("Hello World!", parse_filename(b"Hello World!"));
+        #[cfg(feature = "std")]
         assert!(std::path::is_separator('/'));
-        assert_eq!("_Hello_World_", parse_filename(b"/Hello/World/"));
-        #[cfg(target_family = "windows")]
-        if std::path::is_separator('\\') {
-            assert_eq!("_Hello_World_", parse_filename(br"\Hello\World\"));
-        }
-        assert_eq!("Hello%00World%7f", parse_filename(b"Hello\x00World\x7f"));
-        assert_eq!("Hello%01World%ff", parse_filename(b"Hello\x01World\xff"));
-        assert_eq!("Hello", parse_str_nilterm(b"Hello\x00World\xff", true, false));
-        assert_eq!("He_llo", parse_str_nilterm(b"He/llo\x00World\xff", true, false));
-        assert_eq!("He/llo", parse_str_nilterm(b"He/llo\x00World\xff", true, true));
-        assert_eq!("He/llo%00World%ff", parse_str_nilterm(b"He/llo\x00World\xff", false, true));
-        assert_eq!("_Hello%1fWorld%80", parse_filename(b"/Hello\x1fWorld\x80"));
-        let path = parse_pathname(b"");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(b"/");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"\");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(b"\xFF");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(b"//");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"\\");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(b"\xFF\xFF");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br".");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"..");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"./..");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br".\..");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"/..\./");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"\../.\");
-        assert!(path.is_relative());
-        assert_eq!("", path.to_str().unwrap());
-        let path = parse_pathname(br"foo/bar\baz");
-        assert!(path.is_relative());
-        let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
-        assert_eq!(expect, path.to_str().unwrap());
-        let path = parse_pathname(br"\foo/bar\baz/");
-        assert!(path.is_relative());
-        let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
-        assert_eq!(expect, path.to_str().unwrap());
-        let path = parse_pathname(br"/foo\bar/baz\");
-        assert!(path.is_relative());
-        let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
-        assert_eq!(expect, path.to_str().unwrap());
-        let path = parse_pathname(b"foo\xffbar\xff\xffbaz");
-        assert!(path.is_relative());
-        let expect = format!("foo{}bar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
-        assert_eq!(expect, path.to_str().unwrap());
-        let path = parse_pathname(b"\xfffoo\xffb\x91ar\xff\xffbaz\xff");
-        assert!(path.is_relative());
-        let expect = format!("foo{}b%91ar{}baz", MAIN_SEPARATOR, MAIN_SEPARATOR);
-        assert_eq!(expect, path.to_str().unwrap());
+        path_parser_works_impl::<PlatformPathOptions>();
     }
 
     #[test]
-    fn path_parser_to_str_works() {
-        fn parse_pathname_to_str(data: &[u8]) -> String {
-            let mut path = String::new();
-            parse_pathname_append('/', data, &mut path);
-            path
-        }
+    fn path_parser_display_works() {
+        assert_eq!(DefaultPathOptions::SEPARATOR, '/');
+        path_parser_works_impl::<DefaultPathOptions>();
+    }
 
-        let path = parse_pathname_to_str(b"");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(b"/");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"\");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(b"\xFF");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(b"//");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"\\");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(b"\xFF\xFF");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br".");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"..");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"./..");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br".\..");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"/..\./");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"\../.\");
-        assert!(!path.starts_with('/'));
-        assert_eq!("", &path);
-        let path = parse_pathname_to_str(br"foo/bar\baz");
-        assert!(!path.starts_with('/'));
-        let expect = "foo/bar/baz";
-        assert_eq!(expect, &path);
-        let path = parse_pathname_to_str(br"\foo/bar\baz/");
-        assert!(!path.starts_with('/'));
-        let expect = "foo/bar/baz";
-        assert_eq!(expect, &path);
-        let path = parse_pathname_to_str(br"/foo\bar/baz\");
-        assert!(!path.starts_with('/'));
-        let expect = "foo/bar/baz";
-        assert_eq!(expect, &path);
-        let path = parse_pathname_to_str(b"foo\xffbar\xff\xffbaz");
-        assert!(!path.starts_with('/'));
-        let expect = "foo/bar/baz";
-        assert_eq!(expect, &path);
-        let path = parse_pathname_to_str(b"\xfffoo\xffb\x91ar\xff\xffbaz\xff");
-        assert!(!path.starts_with('/'));
-        let expect = "foo/b%91ar/baz";
-        assert_eq!(expect, &path);
+    fn path_parser_works_impl<P: PathOptions>() {
+        #[cfg(not(feature = "std"))]
+        use crate::alloc::format;
+
+        let parse_pathname = |data: &[u8]| -> String {
+            let mut path = String::new();
+            parse_pathname_append::<P>(data, &mut path);
+            assert!(!path.starts_with(P::SEPARATOR));
+            #[cfg(feature = "std")]
+            {
+                assert!(std::path::Path::new(&path).is_relative());
+            }
+            path
+        };
+
+        assert!(P::is_separator('/'));
+        let path = parse_pathname(b"");
+        assert_eq!("", path);
+        let path = parse_pathname(b"/");
+        assert_eq!("", path);
+        let path = parse_pathname(br"\");
+        assert_eq!("", path);
+        let path = parse_pathname(b"\xFF");
+        assert_eq!("", path);
+        let path = parse_pathname(b"//");
+        assert_eq!("", path);
+        let path = parse_pathname(br"\\");
+        assert_eq!("", path);
+        let path = parse_pathname(b"\xFF\xFF");
+        assert_eq!("", path);
+        let path = parse_pathname(br".");
+        assert_eq!("", path);
+        let path = parse_pathname(br"..");
+        assert_eq!("", path);
+        let path = parse_pathname(br"./..");
+        assert_eq!("", path);
+        let path = parse_pathname(br".\..");
+        assert_eq!("", path);
+        let path = parse_pathname(br"/..\./");
+        assert_eq!("", path);
+        let path = parse_pathname(br"\../.\");
+        assert_eq!("", path);
+        let path = parse_pathname(br"foo/bar\baz");
+        let expect = format!("foo{}bar{}baz", P::SEPARATOR, P::SEPARATOR);
+        assert_eq!(expect, path);
+        let path = parse_pathname(br"\foo/bar\baz/");
+        let expect = format!("foo{}bar{}baz", P::SEPARATOR, P::SEPARATOR);
+        assert_eq!(expect, path);
+        let path = parse_pathname(br"/foo\bar/baz\");
+        let expect = format!("foo{}bar{}baz", P::SEPARATOR, P::SEPARATOR);
+        assert_eq!(expect, path);
+        let path = parse_pathname(b"foo\xffbar\xff\xffbaz");
+        let expect = format!("foo{}bar{}baz", P::SEPARATOR, P::SEPARATOR);
+        assert_eq!(expect, path);
+        let path = parse_pathname(b"\xfffoo\xffb\x91ar\xff\xffbaz\xff");
+        let expect = format!("foo{}b%91ar{}baz", P::SEPARATOR, P::SEPARATOR);
+        assert_eq!(expect, path);
     }
 
     #[test]
     fn header_parse_errors() {
+        #[cfg(not(feature = "std"))]
+        use crate::alloc::string::ToString;
         let mut data: &[u8];
         data = &[]; assert!(LhaHeader::read(&mut data).unwrap().is_none());
         data = &[0]; assert!(LhaHeader::read(&mut data).unwrap().is_none());
@@ -723,9 +739,10 @@ mod tests {
             assert!(err.to_string().starts_with("while parsing LHA header: "));
         };
         let test_error_eof = |mut data: &[u8]| {
-            let err = LhaHeader::read(&mut data).unwrap_err();
-            assert!(matches!(err, LhaError::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
-                    "{:?} != EOF", err);
+            let _err = LhaHeader::read(&mut data).unwrap_err();
+            #[cfg(feature = "std")]
+            assert!(matches!(_err, LhaError::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+                    "{:?} != EOF", _err);
         };
         test_error(b"\x01\0-lh0-\0\0\0\0\0\0\0\0\0\0\0\0\x20\x04", LhaHeaderError::UnknownLevel);
         test_error(b"\x08\0-lh0-\0\0\0\0\0\0\0\0\0\0\0\0\x20\x03\0\0M\0\0\0\0\0\0\0\0",
