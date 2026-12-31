@@ -864,6 +864,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "std", any(unix, windows)))]
+    #[expect(deprecated, reason = "Verifying the legacy API")]
     #[test]
     fn header_pathname_is_consistent() {
         let mut header = LhaHeader {
@@ -887,6 +888,7 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
         }
         const TEST1_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b"E:evil.txt"), (EXT_HEADER_PATH, b"prefix")],
@@ -900,10 +902,12 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
             set_extra_headers(&mut header, &[b, a]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil.txt");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
         }
 
         set_extra_headers(&mut header, &[(EXT_HEADER_FILENAME, b"E:evil\\twin.txt"), (EXT_HEADER_PATH, b"prefix")]);
@@ -918,6 +922,7 @@ mod tests {
         assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
         assert_eq!(header.parse_pathname_to_string(), expected);
         assert_eq!(&header.parse_pathname_display(), r"prefix/E:evil\twin.txt");
+        assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil\twin.txt");
 
         let expected = "prefix";
         set_extra_headers(&mut header, &[]);
@@ -929,6 +934,7 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
             assert_eq!(&header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), expected);
+            assert_eq!(&header.parse_pathname_to_str(), expected);
         }
         const TEST2_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b".."), (EXT_HEADER_PATH, b"prefix")],
@@ -946,10 +952,12 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
             assert_eq!(&header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), expected);
+            assert_eq!(&header.parse_pathname_to_str(), expected);
             set_extra_headers(&mut header, &[b, a]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), expected);
             assert_eq!(&header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), expected);
+            assert_eq!(&header.parse_pathname_to_str(), expected);
         }
 
         let mut expected = String::new();
@@ -963,6 +971,7 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
         }
         const TEST3_HEADERS: &[[(u8, &[u8]);2]] = &[
             [(EXT_HEADER_FILENAME, b""), (EXT_HEADER_PATH, b"prefix")],
@@ -976,10 +985,12 @@ mod tests {
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
             set_extra_headers(&mut header, &[b, a]);
             assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
             assert_eq!(header.parse_pathname_to_string(), expected);
             assert_eq!(&header.parse_pathname_display(), r"prefix/");
+            assert_eq!(&header.parse_pathname_to_str(), r"prefix/");
         }
     }
 }
