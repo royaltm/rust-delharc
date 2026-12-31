@@ -1,11 +1,18 @@
 v0.9.0
 
 General changes:
+* `LhaHeader::parse_pathname` is now only available on `windows` and `unix` platforms.
+* `LhaHeader::parse_pathname_to_str` has been renamed to `LhaHeader::parse_pathname_display` and returns consistent results across all platforms.
+* `LhaHeader::parse_pathname_to_string` has been added and now is platform dependent returning results exactly like `LhaHeader::parse_pathname`. It is also only available on `windows` and `unix` platforms.
+* `LhaHeader::append_pathname` has been added and can be used across all platforms with user supplied configuration.
 * Replaced `chrono` with `jiff` 1.1.1 because `chrono` is no longer maintained.
 * Added the optional `chrono-compat` feature for conversions between chrono and jiff timestamp types. Chrono is not enabled by the default features.
 * `no_std` remains supported through jiff's `alloc` feature. The `std` feature enables jiff's `std` and `tz-system` features, and `TimestampResult::to_local()` remains available only with `std`.
 
 Breaking changes:
+* `LhaHeader::parse_pathname` is only available on `windows` and `unix` platforms. On `windows` it is now more thorough in sanitizing archive file paths, by replacing `:` with `_` and forbidden characters with `%xx` tokens.
+* `LhaHeader::parse_pathname_to_str` is now deprecated. Users should call `LhaHeader::parse_pathname_display` instead.
+* Unlike previous `LhaHeader::parse_pathname_to_str` implementation `LhaHeader::parse_pathname_display` returns consistent results across all platforms. The previous `parse_pathname_to_str` implementation was replacing \ (backslash) characters in file names on `windows` but not on `unix`. `LhaHeader::parse_pathname_display` is consistent with the `unix` implementation now.
 * Public timestamp APIs now use `jiff::civil::DateTime`, `jiff::Timestamp`, and `jiff::ZonedDateTime` instead of `chrono::NaiveDateTime`, `chrono::DateTime<chrono::Utc>`, and `chrono::DateTime<chrono::Local>`.
 * `TimestampResult::Naive` now contains `jiff::civil::DateTime`, and `TimestampResult::Utc` now contains `jiff::Timestamp`.
 * `parse_msdos_datetime()` now returns `Option<jiff::civil::DateTime>`. `parse_win_filetime()` now returns `Option<jiff::Timestamp>` instead of `chrono::LocalResult<chrono::DateTime<chrono::Utc>>`.
