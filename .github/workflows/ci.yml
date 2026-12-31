@@ -60,12 +60,16 @@ jobs:
         run: |
           cargo build --verbose --no-default-features
           cargo test --verbose --no-default-features
+          cargo build --verbose --no-default-features --features=chrono-compat
+          cargo test --verbose --no-default-features --features=chrono-compat
           cargo build --verbose --no-default-features --features=lz,lh1,pm,lhx,fast-tree-build
           cargo test --verbose --no-default-features --features=lz,lh1,pm,lhx,fast-tree-build
           cargo build --verbose --no-default-features --features=lz,lh1,pm,lhx,extend,fast-tree-build
           cargo test --verbose --no-default-features --features=lz,lh1,pm,lhx,extend,fast-tree-build
           cargo build --verbose --no-default-features --features=std
           cargo test --verbose --no-default-features --features=std
+          cargo build --verbose --no-default-features --features=std,chrono-compat
+          cargo test --verbose --no-default-features --features=std,chrono-compat
           cargo build --verbose --no-default-features --features=std,lz
           cargo test --verbose --no-default-features --features=std,lz
           cargo build --verbose --no-default-features --features=std,lh1

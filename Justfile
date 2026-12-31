@@ -17,12 +17,14 @@ doc:
 test:
     cargo build --no-default-features
     cargo test --no-default-features
+    cargo build --no-default-features --features=chrono-compat
+    cargo test --no-default-features --features=chrono-compat
     cargo build --no-default-features --features=lz,lh1,pm,lhx,fast-tree-build
     cargo test --no-default-features --features=lz,lh1,pm,lhx,fast-tree-build
     cargo build --no-default-features --features=lz,lh1,pm,lhx,extend,fast-tree-build
     cargo test --no-default-features --features=lz,lh1,pm,lhx,extend,fast-tree-build
-    cargo build --no-default-features --features=std
-    cargo test --no-default-features --features=std
+    cargo build --no-default-features --features=std,chrono-compat
+    cargo test --no-default-features --features=std,chrono-compat
     cargo build --no-default-features --features=std,lz
     cargo test --no-default-features --features=std,lz
     cargo build --no-default-features --features=std,lh1
