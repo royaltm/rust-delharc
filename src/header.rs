@@ -701,6 +701,18 @@ mod tests {
             assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil.txt");
         }
 
+        set_extra_headers(&mut header, &[(EXT_HEADER_FILENAME, b"E:evil\\twin.txt"), (EXT_HEADER_PATH, b"prefix")]);
+        let mut expected = String::new();
+        expected.push_str("prefix");
+        expected.push(std::path::MAIN_SEPARATOR);
+        #[cfg(unix)]
+        expected.push_str("E:evil\\twin.txt");
+        #[cfg(windows)]
+        expected.push_str("E:evil_twin.txt");
+        let expected = expected;
+        assert_eq!(header.parse_pathname().to_str().unwrap(), &expected);
+        assert_eq!(&header.parse_pathname_to_str(), r"prefix/E:evil\twin.txt");
+
         let expected = "prefix";
         set_extra_headers(&mut header, &[]);
         const TEST2_FILENAMES: &[&[u8]] = &[br"\prefix", br"/prefix", br"prefix",
