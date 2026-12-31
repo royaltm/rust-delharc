@@ -52,7 +52,7 @@ fn test_lhmelt_16536() -> io::Result<()> {
             else {
                 assert_eq!(header.parse_os_type()?, OsType::MsDos);
             }
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
             if filen == 1 {
                 assert_eq!(header.msdos_attrs, MsDosAttrs::SUBDIR);
                 assert_eq!(header.compression_method().unwrap(), CompressionMethod::Lhd);
@@ -64,7 +64,8 @@ fn test_lhmelt_16536() -> io::Result<()> {
                 fullpath.push("");
                 let fullpath = &fullpath.to_str().unwrap();
                 assert_eq!(&header.parse_pathname().to_str().unwrap(), fullpath);
-                assert_eq!(&header.parse_pathname_to_str(), &fullpath.replace(&std::path::MAIN_SEPARATOR.to_string(), "/"));
+                assert_eq!(&header.parse_pathname_to_string(), fullpath);
+                assert_eq!(&header.parse_pathname_display(), &fullpath.replace(std::path::MAIN_SEPARATOR_STR, "/"));
                 assert!(header.parse_comment().is_none());
                 let last_modified = format!("{}", header.parse_last_modified());
                 if header.level == 2 {
@@ -82,8 +83,9 @@ fn test_lhmelt_16536() -> io::Result<()> {
                 assert_eq!(header.compressed_size, *size_c);
                 assert_eq!(header.original_size, *size_o);
                 assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+                assert_eq!(&header.parse_pathname_to_string(), &path1);
                 let path2 = path.replace("*", "/");
-                assert_eq!(&header.parse_pathname_to_str(), &path2);
+                assert_eq!(&header.parse_pathname_display(), &path2);
                 let last_modified = format!("{}", header.parse_last_modified());
                 assert_eq!(&last_modified, modif);
                 assert_eq!(header.file_crc, *crc16);

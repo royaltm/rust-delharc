@@ -33,7 +33,7 @@ fn extract_check<R: Read, P: AsRef<str>>(
     };
     loop {
         let header = lha_reader.header();
-        let filename = header.parse_pathname_to_str();
+        let filename = header.parse_pathname_display();
 
         let last_modified = format!("{}", header.parse_last_modified());
         assert_eq!(&last_modified, TIMESTAMP);

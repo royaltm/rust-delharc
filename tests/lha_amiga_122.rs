@@ -57,10 +57,11 @@ fn test_lha_amiga_122() -> io::Result<()> {
         assert_eq!(header.compression_method().unwrap(), *compr);
         assert_eq!(header.compressed_size, *size_c);
         assert_eq!(header.original_size, *size_o);
-        let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+        let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
         assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+        assert_eq!(&header.parse_pathname_to_string(), &path1);
         let path1 = path.replace("*", "/");
-        assert_eq!(&header.parse_pathname_to_str(), &path1);
+        assert_eq!(&header.parse_pathname_display(), &path1);
         assert!(header.parse_os_9_attrs().is_none());
         assert!(header.parse_unix_permissions().is_none());
         assert!(header.parse_unix_uid_gid().is_none());
@@ -105,10 +106,11 @@ fn test_lha_amiga_122_dirs() -> io::Result<()> {
             assert_eq!(header.level, 1);
             assert_eq!(header.msdos_attrs, MsDosAttrs::empty());
             assert_eq!(header.is_directory(), *is_dir);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
             assert_eq!(header.original_size, *size_o);

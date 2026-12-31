@@ -29,10 +29,11 @@ fn test_pmarc124() -> io::Result<()> {
             assert_eq!(header.level, 0);
             assert!(!header.is_directory());
             assert_eq!(header.msdos_attrs, MsDosAttrs::ARCHIVE);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             assert_eq!(header.parse_os_type()?, OsType::Generic);
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
@@ -64,10 +65,11 @@ fn test_pmarc124_special() -> io::Result<()> {
         let header = lha_reader.header();
         assert_eq!(header.level, 0);
         assert!(!header.is_directory());
-        let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+        let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
         assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+        assert_eq!(&header.parse_pathname_to_string(), &path1);
         let path1 = path.replace("*", "/");
-        assert_eq!(&header.parse_pathname_to_str(), &path1);
+        assert_eq!(&header.parse_pathname_display(), &path1);
         assert_eq!(header.parse_os_type()?, OsType::Generic);
         assert_eq!(header.compression_method().unwrap(), *compr);
         assert_eq!(header.compressed_size, *size_c);

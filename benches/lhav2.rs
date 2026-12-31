@@ -45,7 +45,7 @@ fn lhav2_benchmark(c: &mut Criterion) {
         compressed_data.drain(..file_pos);
         compressed_data.truncate(usize::try_from(compressed_size).unwrap());
         // println!("Archive: {}: {} -> {} {}",
-        //     archive, compressed_size, target_size, header.parse_pathname_to_str());
+        //     archive, compressed_size, target_size, header.parse_pathname_display());
         group.throughput(Throughput::Bytes(compressed_size));
         let id = BenchmarkId::from_parameter(Path::new(archive).file_name().unwrap().display());
         group.bench_with_input(id, compressed_data.as_slice(), |b, data| {

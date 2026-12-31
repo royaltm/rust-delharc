@@ -61,7 +61,7 @@ fn test_lha_unix114i() -> io::Result<()> {
             let header = lha_reader.header();
 
             // println!("{:?}", header.parse_pathname());
-            // println!("{:?}", header.parse_pathname_to_str());
+            // println!("{:?}", header.parse_pathname_display());
             // println!("{:?}", header);
             // for extra in header.iter_extra() {
             //     println!("{:02x?}", extra);
@@ -78,10 +78,13 @@ fn test_lha_unix114i() -> io::Result<()> {
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
             assert_eq!(header.original_size, *size_o);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
+            #[cfg(windows)]
+            let path1 = path1.replace("|", "%7c");
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             let last_modified = format!("{}", header.parse_last_modified());
             assert_eq!(&last_modified, modif);
             assert_eq!(header.file_crc, *crc16);
@@ -118,7 +121,7 @@ fn test_lha_unix114i() -> io::Result<()> {
 
             // println!("{:?}", header);
             // println!("{:?}", header.parse_pathname());
-            // println!("{:?}", header.parse_pathname_to_str());
+            // println!("{:?}", header.parse_pathname_display());
             // for extra in header.iter_extra() {
             //     println!("{:?}", extra);
             // }
@@ -133,10 +136,13 @@ fn test_lha_unix114i() -> io::Result<()> {
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
             assert_eq!(header.original_size, *size_o);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
+            #[cfg(windows)]
+            let path1 = path1.replace("|", "%7c");
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             let last_modified = format!("{}", header.parse_last_modified());
             assert_eq!(&last_modified, modif);
             assert_eq!(header.file_crc, *crc16);

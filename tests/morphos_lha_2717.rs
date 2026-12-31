@@ -49,10 +49,11 @@ fn test_morphos_lha_2717_impl(allow_long_test: bool) -> io::Result<()> {
         assert_eq!(header.compression_method().unwrap(), *compr);
         assert_eq!(header.compressed_size, *size_c);
         assert_eq!(header.original_size, *size_o);
-        let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+        let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
         assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+        assert_eq!(&header.parse_pathname_to_string(), &path1);
         let path1 = path.replace("*", "/");
-        assert_eq!(&header.parse_pathname_to_str(), &path1);
+        assert_eq!(&header.parse_pathname_display(), &path1);
         if let Some(comment) = comment {
             assert_eq!(header.parse_comment().unwrap(), *comment);
         }

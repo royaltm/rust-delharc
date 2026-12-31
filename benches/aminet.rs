@@ -21,7 +21,7 @@ fn find_file<R: io::Read>(file: R, name: &str) -> io::Result<(LhaHeader, Box<[u8
     let mut lha_reader = LhaDecodeReader::new(file)?;
     loop {
         let header = lha_reader.header();
-        let filename = header.parse_pathname_to_str();
+        let filename = header.parse_pathname_display();
         let compression = header.compression_method()?;
         if filename == name {
             let os = header.parse_os_type().map(<&str>::from).unwrap_or("unknown");

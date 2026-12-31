@@ -50,7 +50,8 @@ fn test_lengths() -> io::Result<()> {
             assert_eq!(header.level, *level);
             assert_eq!(header.msdos_attrs, MsDosAttrs::ARCHIVE);
             assert_eq!(&header.parse_pathname().to_str().unwrap(), path);
-            assert_eq!(&header.parse_pathname_to_str(), path);
+            assert_eq!(&header.parse_pathname_to_string(), path);
+            assert_eq!(&header.parse_pathname_display(), path);
             if *level == 0 {
                 assert_eq!(header.parse_os_type()?, OsType::Generic);
             }

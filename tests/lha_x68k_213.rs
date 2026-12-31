@@ -50,10 +50,11 @@ fn test_lha_x68k_213() -> io::Result<()> {
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
             assert_eq!(header.original_size, *size_o);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             assert!(header.parse_comment().is_none());
             let last_modified = format!("{}", header.parse_last_modified());
             assert_eq!(&last_modified, modif);
@@ -100,10 +101,11 @@ fn test_lha_x68k_213() -> io::Result<()> {
             assert_eq!(header.compression_method().unwrap(), *compr);
             assert_eq!(header.compressed_size, *size_c);
             assert_eq!(header.original_size, *size_o);
-            let path1 = path.replace("*", &std::path::MAIN_SEPARATOR.to_string());
+            let path1 = path.replace("*", std::path::MAIN_SEPARATOR_STR);
             assert_eq!(&header.parse_pathname().to_str().unwrap(), &path1);
+            assert_eq!(&header.parse_pathname_to_string(), &path1);
             let path1 = path.replace("*", "/");
-            assert_eq!(&header.parse_pathname_to_str(), &path1);
+            assert_eq!(&header.parse_pathname_display(), &path1);
             let last_modified = format!("{}", header.parse_last_modified());
             assert_eq!(&last_modified, modif);
             assert_eq!(header.file_crc, *crc16);
