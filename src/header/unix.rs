@@ -1,103 +1,170 @@
-//! UNIX specific data types
+//! Unix file modes and permission flags.
 use core::fmt;
 use bitflags::bitflags;
 
 bitflags! {
     #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
-    /// UNIX permissions
+    /// Unix file mode bits representing an archive entry's file type,
+    /// access permissions, and special mode bits.
+    ///
+    /// The bits follow the conventional Unix file mode layout:
+    ///
+    /// * Bits 0–8: read, write, and execute permissions.
+    /// * Bits 9–11: sticky, set-group-ID, and set-user-ID bits.
+    /// * Bits 12–15: file type.
+    ///
+    /// File type values are mutually exclusive encodings rather than
+    /// independent flags. Use [`Self::is_dir`], [`Self::is_file`], and
+    /// [`Self::is_link`] to determine the encoded file type.
+    ///
+    /// See [`LhaHeader::parse_unix_permissions`].
+    ///
+    /// # Security
+    ///
+    /// Permission and file type bits obtained from an untrusted archive
+    /// should not be applied directly to the target file system without
+    /// appropriate validation.
+    ///
+    /// In particular, consider whether set-user-ID and set-group-ID bits
+    /// should be preserved when extracting archive entries.
+    ///
+    /// # Note
+    ///
+    /// Do not use [`Self::contains`] or [`Self::intersects`] to test
+    /// for a particular file type. Use the dedicated file type
+    /// predicate methods instead.
+    ///
+    /// [`LhaHeader::parse_unix_permissions`]: super::LhaHeader::parse_unix_permissions
     pub struct Permissions: u16 {
-        /// Other users have an executable permission
+        /// Execute/search permission for others
         const X_OTHER    = 0b00000000_00000001;
-        /// Other users have a write permission
+        ///  Write permission for others
         const W_OTHER    = 0b00000000_00000010;
-        /// Other users have a read permission
+        /// Read permission for others
         const R_OTHER    = 0b00000000_00000100;
-        /// Mask of the other permission bits
+        /// Mask of the permission bits for others
         const PERM_OTHER = 0b00000000_00000111;
-        /// Group memebers have an executable permission
+        /// Execute/search permission for the owning group
         const X_GROUP    = 0b00000000_00001000;
-        /// Group memebers have a write permission
+        /// Write permission for the owning group
         const W_GROUP    = 0b00000000_00010000;
-        /// Group memebers have a read permission
+        /// Read permission for the owning group
         const R_GROUP    = 0b00000000_00100000;
-        /// Mask of the group permission bits
+        /// Mask of the owning group's permission bits
         const PERM_GROUP = 0b00000000_00111000;
-        /// File owner has an executable permission
+        /// Execute/search permission for the owner
         const X_USER     = 0b00000000_01000000;
-        /// File owner has a write permission
+        /// Write permission for the owner
         const W_USER     = 0b00000000_10000000;
-        /// File owner has a read permission
+        /// Read permission for the owner
         const R_USER     = 0b00000001_00000000;
-        /// Mask of the user permission bits
+        /// Mask of the owner's permission bits
         const PERM_USER  = 0b00000001_11000000;
-        /// Sticky - a restricted deletion flag
+        /// Sticky bit (restricted deletion and renaming in directories)
         const STICKY     = 0b00000010_00000000;
-        /// Set-group-id flag
+        /// Set-group-ID (setgid) bit.
         const SET_GID    = 0b00000100_00000000;
-        /// Set-user-id flag
+        /// Set-user-ID (setuid) bit.
         const SET_UID    = 0b00001000_00000000;
-        /// Bits determining a type of the entry
+        /// Mask of the file type bits
         const TYPE_MASK  = 0b11110000_00000000;
-        /// The entry is a directory
+        /// File type value representing a directory
         const TYPE_DIR   = 0b01000000_00000000;
-        /// The entry is a regular file
+        /// File type value representing a regular file
         const TYPE_FILE  = 0b10000000_00000000;
-        /// The entry is a symbolic link
+        /// File type value representing a symbolic link
         const TYPE_LINK  = 0b10100000_00000000;
     }
 }
 
 impl Permissions {
-    /// Return whether these are a directory entry's permissions
+    /// Returns `true` if the encoded file type is a directory
     pub fn is_dir(self) -> bool {
         self.intersection(Permissions::TYPE_MASK) == Permissions::TYPE_DIR
     }
-    /// Return whether these are a file entry's permissions
+    /// Returns `true` if the encoded file type is a regular file
     pub fn is_file(self) -> bool {
         self.intersection(Permissions::TYPE_MASK) == Permissions::TYPE_FILE
     }
-    /// Return whether these are a symbolic link entry's permissions
+    /// Returns `true` if the encoded file type is a symbolic link.
     pub fn is_link(self) -> bool {
         self.intersection(Permissions::TYPE_MASK) == Permissions::TYPE_LINK
     }
-    /// Return only the file owner permission flags
+    /// Returns only the owner's read, write, and execute permission bits.
+    ///
+    /// The returned bits retain their original positions.
     pub fn user(self) -> Self {
         self.intersection(Permissions::PERM_USER)
     }
-    /// Return only the group permission flags
+    /// Returns only the owning group's read, write, and execute permission bits.
+    ///
+    /// The returned bits retain their original positions.
     pub fn group(self) -> Self {
         self.intersection(Permissions::PERM_GROUP)
     }
-    /// Return only the other permission flags
+    /// Returns only the read, write, and execute permission bits for others.
+    ///
+    /// The returned bits retain their original positions.
     pub fn other(self) -> Self {
         self.intersection(Permissions::PERM_OTHER)
     }
-    /// Return whether any executable bit is set.
+    /// Returns `true` if any execute/search permission bit is set
     pub fn is_executable(self) -> bool {
         self.intersects(Permissions::X_OTHER|Permissions::X_GROUP|Permissions::X_USER)
     }
-    /// Return whether any writable bit is set.
+    /// Returns `true` if any write permission bit is set
     pub fn is_writable(self) -> bool {
         self.intersects(Permissions::W_OTHER|Permissions::W_GROUP|Permissions::W_USER)
     }
-    /// Return whether any readable bit is set.
+    /// Returns `true` if any read permission bit is set
     pub fn is_readable(self) -> bool {
         self.intersects(Permissions::R_OTHER|Permissions::R_GROUP|Permissions::R_USER)
     }
-    /// Return whether a sticky flag is set.
+    /// Returns `true` if the sticky bit is set.
     pub fn is_sticky(self) -> bool {
         self.intersects(Permissions::STICKY)
     }
-    /// Return whether a set GID flag is set.
+    /// Returns `true` if the set-group-ID (setgid) bit is set.
     pub fn is_set_gid(self) -> bool {
         self.intersects(Permissions::SET_GID)
     }
-    /// Return whether a set UID flag is set.
+    /// Returns `true` if the set-user-ID (setuid) bit is set.
     pub fn is_set_uid(self) -> bool {
         self.intersects(Permissions::SET_UID)
     }
 }
 
+/// Formats the file mode using Unix-style symbolic notation,
+/// similar to the output of `ls -l`.
+///
+/// The first character represents the file type:
+///
+/// * `-` for a regular file.
+/// * `d` for a directory.
+/// * `l` for a symbolic link.
+/// * `?` for an unspecified or unrecognized file type.
+///
+/// The remaining nine characters represent the owner's, group's,
+/// and others' permissions, respectively.
+///
+/// The set-user-ID, set-group-ID, and sticky bits are represented
+/// by `s`, `S`, `t`, or `T` in the corresponding execute
+/// permission positions.
+///
+/// # Examples
+///
+/// ```
+/// use delharc::header::unix::Permissions;
+///
+/// let mode = Permissions::from_bits_retain(0o100644);
+/// assert_eq!(mode.to_string(), "-rw-r--r--");
+///
+/// let mode = Permissions::from_bits_retain(0o041777);
+/// assert_eq!(mode.to_string(), "drwxrwxrwt");
+///
+/// let mode = Permissions::from_bits_retain(0o104755);
+/// assert_eq!(mode.to_string(), "-rwsr-xr-x");
+/// ```
 impl fmt::Display for Permissions {
     #[inline(never)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -330,4 +397,18 @@ mod tests {
                     Permissions::SET_UID).to_string(),   "--wS-wS-wT");
         assert_eq!(Permissions::all().to_string(),       "?rwsrwsrwt");
     }
+
+    #[test]
+    fn unix_file_type_encoding_works() {
+        let mode = Permissions::TYPE_LINK | Permissions::PERM_USER;
+
+        // File type values are not independent flags.
+        assert!(mode.contains(Permissions::TYPE_FILE));
+
+        // The dedicated predicates compare the entire file type field.
+        assert!(mode.is_link());
+        assert!(!mode.is_file());
+        assert!(!mode.is_dir());
+    }
+
 }
