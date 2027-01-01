@@ -1,70 +1,103 @@
+//! LHA operating system identifiers and related conversions.
 use core::fmt;
 #[cfg(feature = "std")]
 use std::io;
 
-/// An error variant type returned from
-/// [`LhaHeader::parse_os_type()`](super::LhaHeader::parse_os_type()).
+/// An error indicating an unrecognized operating system identifier.
 ///
-/// Contains the original OS ID byte.
+/// Contains the original identifier byte.
+///
+/// Returned by [`OsType::try_from()`] and
+/// [`LhaHeader::parse_os_type()`](super::LhaHeader::parse_os_type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnrecognizedOsType(pub u8);
 
-/// Enumeration of all known operating system identifiers, which indicate 
-/// the origin O/S of an archive file.
+/// Operating system identifiers used in LHA archive entry headers.
+///
+/// These identifiers indicate the originating operating system,
+/// platform, or archiving tool and may affect the interpretation
+/// of other header fields.
+///
+/// Each variant's discriminant corresponds to its encoded
+/// identifier byte.
+///
+/// Use [`TryFrom<u8>`] to interpret a raw identifier and
+/// [`From<OsType>`] to obtain its byte representation.
+///
+/// An unspecified operating system is represented by
+/// [`Self::Generic`]. Unrecognized identifier bytes are reported
+/// as [`UnrecognizedOsType`] rather than mapped to this variant.
+///
+/// See [`LhaHeader::parse_os_type()`](super::LhaHeader::parse_os_type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(u8)]
 #[derive(Default)]
 pub enum OsType {
+    /// Unspecified operating system.
+    ///
+    /// Commonly encountered in level 0 headers, which do not
+    /// contain a dedicated operating system identifier field.
     #[default]
-    /// OS is unkown, usually found in LHA level 0 headers
     Generic =            0x00,
-    /// Microsoft MS/DOS
+    /// Microsoft MS-DOS
     MsDos =              b'M',
-    /// Microsoft Windows 95
+    /// Microsoft Windows 95 and related Windows 9x systems
     Win95 =              b'w',
     /// Microsoft Windows NT
     WinNt =              b'W',
-    /// Unix
+    /// Unix and Unix-like operating systems
     Unix =               b'U',
     /// IBM OS/2
     Os2 =                b'2',
-    /// Macintosh OS developped by Apple
+    /// Classic Macintosh operating system (Mac OS).
     MacOs =              b'm',
     /// Amiga OS
     Amiga =              b'A',
     /// Atari TOS
     Atari =              b'a',
-    /// Java Virtual Machine
+    /// Java Virtual Machine (JVM)
     Java =               b'J',
     /// Digital Research CP/M
     Cpm =                b'C',
     /// Digital Research FlexOS
     FlexOs =             b'F',
-    /// Fujitsu Runser for FM-7
+    /// Fujitsu Runser for the FM-7 platform
     Runser =             b'R',
-    /// Fujitsu FM Towns OS
+    /// Fujitsu Towns OS for the FM Towns platform
     TownsOs =            b'T',
     /// Microware OS-9
     Os9 =                b'9',
     /// Microware OS-9/68k
     Osk =                b'K',
-    /// OS/386 (?)
+    /// Presumed OS/386 identifier.
+    ///
+    /// The exact originating operating system is uncertain.
     Os386 =              b'3',
-    /// Sharp X68000 Human68K OS
+    /// Human68k for the Sharp X68000 platform
     Human68k =           b'H',
-    /// OS-9/X68000
+    /// OS-9 for the Sharp X68000 platform
     Xosk =               b'X',
-    /// An identifier produced by LHARK tool which runs under DOS
+    /// Identifier used by the LHARK archiving tool for DOS.
+    ///
+    /// Encoded as an ASCII space (`0x20`).
     Lhark =              b' '
 }
 
+/// Converts an operating system identifier into its encoded byte
+/// representation.
 impl From<OsType> for u8 {
     fn from(ostype: OsType) -> u8 {
         ostype as u8
     }
 }
 
+/// Interprets a raw operating system identifier byte.
+///
+/// # Errors
+///
+/// Returns [`UnrecognizedOsType`] if the identifier is not
+/// recognized.
 impl TryFrom<u8> for OsType {
     type Error = UnrecognizedOsType;
     fn try_from(ostype: u8) -> Result<Self, Self::Error> {
@@ -94,6 +127,14 @@ impl TryFrom<u8> for OsType {
     }
 }
 
+/// Converts an operating system identifier into a human-readable
+/// static string.
+///
+/// An unspecified operating system ([`OsType::Generic`]) is
+/// represented by a hyphen (`-`).
+///
+/// The returned string is intended for display rather than
+/// serialization.
 impl From<OsType> for &'static str {
     fn from(ostype: OsType) -> &'static str {
         match ostype {
@@ -121,6 +162,10 @@ impl From<OsType> for &'static str {
     }
 }
 
+/// Formats the operating system identifier using its human-readable
+/// string representation.
+///
+/// An unspecified operating system is displayed as `-`.
 impl fmt::Display for OsType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         <&str>::from(*self).fmt(f)
@@ -129,12 +174,19 @@ impl fmt::Display for OsType {
 
 impl core::error::Error for UnrecognizedOsType {}
 
+/// Formats the error message, including the unrecognized identifier
+/// byte as a decimal integer.
 impl fmt::Display for UnrecognizedOsType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Unrecognized OS type: {}", self.0)
+        write!(f, "Unrecognized OS type: {:#04x}", self.0)
+ 
     }
 }
 
+/// Converts an unrecognized operating system identifier error into
+/// an I/O error of kind [`io::ErrorKind::InvalidData`].
+///
+/// The original error is retained as the underlying error.
 #[cfg(feature = "std")]
 impl From<UnrecognizedOsType> for io::Error {
     fn from(e: UnrecognizedOsType) -> Self {
@@ -182,4 +234,27 @@ mod tests {
         #[cfg(feature = "std")]
         assert!(std::io::Error::from(err).to_string().starts_with("Unrecognized OS type: "));
     }
+
+    #[test]
+    fn ostype_default() {
+        assert_eq!(OsType::default(), OsType::Generic);
+        assert_eq!(u8::from(OsType::default()), 0);
+        assert_eq!(OsType::default().to_string(), "-");
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn ostype_io_error() {
+        let err = io::Error::from(UnrecognizedOsType(0xff));
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let original = err
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<UnrecognizedOsType>();
+
+        assert_eq!(original, Some(&UnrecognizedOsType(0xff)));
+    }
+
 }

@@ -154,7 +154,7 @@ impl Permissions {
 /// # Examples
 ///
 /// ```
-/// use delharc::header::unix::Permissions;
+/// use delharc::header::Permissions;
 ///
 /// let mode = Permissions::from_bits_retain(0o100644);
 /// assert_eq!(mode.to_string(), "-rw-r--r--");

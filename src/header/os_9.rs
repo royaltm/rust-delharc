@@ -119,7 +119,7 @@ impl Os9Attrs {
 /// # Examples
 ///
 /// ```
-/// use delharc::header::os_9::Os9Attrs;
+/// use delharc::header::Os9Attrs;
 ///
 /// let attrs = Os9Attrs::TYPE_DIR
 ///     | Os9Attrs::PERM_USER
@@ -177,7 +177,7 @@ impl fmt::Display for Os9Attrs {
 /// # Examples
 ///
 /// ```
-/// use delharc::header::{os_9::Os9Attrs, unix::Permissions};
+/// use delharc::header::{Os9Attrs, Permissions};
 ///
 /// let attrs = Os9Attrs::TYPE_DIR
 ///     | Os9Attrs::PERM_USER
