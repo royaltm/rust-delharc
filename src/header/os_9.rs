@@ -1,72 +1,134 @@
-//! OS-9 specific data types
+//! OS-9 file attributes and permission bits.
 use core::fmt;
 use bitflags::bitflags;
 use super::Permissions;
 
 bitflags! {
     #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Clone, Copy)]
-    /// OS-9 attributes
+    /// OS-9 file attributes representing an archive entry's file type,
+    /// access permissions, and non-shareable status.
+    ///
+    /// Unlike Unix file modes, OS-9 attributes distinguish only two
+    /// permission classes: the owner and other users.
+    ///
+    /// The attributes are encoded in a single byte:
+    ///
+    /// * Bits 0–2: owner's read, write, and execute permissions.
+    /// * Bits 3–5: read, write, and execute permissions for other users.
+    /// * Bit 6: non-shareable bit.
+    /// * Bit 7: directory bit.
+    ///
+    /// These attributes can be converted into Unix-style [`Permissions`],
+    /// although the conversion does not preserve all OS-9 attributes.
+    ///
+    /// See [`LhaHeader::parse_os_9_attrs`].
+    ///
+    /// # Security
+    ///
+    /// This conversion translates the encoded permission bits but does
+    /// not establish an appropriate access policy for the target file
+    /// system.
+    ///
+    /// When extracting untrusted archives, callers should validate the
+    /// resulting permissions before applying them.
+    ///
+    /// [`LhaHeader::parse_os_9_attrs`]: super::LhaHeader::parse_os_9_attrs
     pub struct Os9Attrs: u8 {
-        /// File owner has a read permission
+        /// Read permission for the owner
         const R_USER      = 0b00000001;
-        /// File owner has a write permission
+        /// Write permission for the owner
         const W_USER      = 0b00000010;
-        /// File owner has an executable permission
+        /// Execute permission for the owner
         const E_USER      = 0b00000100;
-        /// Mask of the user permission bits
+        /// Mask of the owner's permission bits
         const PERM_USER   = 0b00000111;
-        /// Other users have a read permission
+        /// Read permission for other users
         const R_OTHER     = 0b00001000;
-        /// Other users have a write permission
+        /// Write permission for other users
         const W_OTHER     = 0b00010000;
-        /// Other users have an executable permission
+        /// Execute permission for other users
         const E_OTHER     = 0b00100000;
-        /// Mask of the other permission bits
+        /// Mask of the permission bits for other users
         const PERM_OTHER  = 0b00111000;
-        /// Non-shareable (locked) bit.
+        /// Non-shareable bit.
         ///
-        /// The file can only be open by a single process.
+        /// Indicates that the file is intended for exclusive access
+        /// rather than simultaneous access by multiple processes.
         const N_SHAREABLE = 0b01000000;
-        /// The entry is a directory
+        /// Directory bit.
+        ///
+        /// When this bit is clear, the attributes describe a file.
         const TYPE_DIR    = 0b10000000;
     }
 }
 
 impl Os9Attrs {
-    /// Return whether these are a directory entry's attributes
+    /// Returns `true` if the directory bit is set
     pub fn is_dir(self) -> bool {
         self.intersects(Os9Attrs::TYPE_DIR)
     }
-    /// Return whether these are a file entry's attributes
+    /// Returns `true` if the directory bit is not set
     pub fn is_file(self) -> bool {
         !self.is_dir()
     }
-    /// Return only the file owner permission flags
+    /// Returns only the owner's read, write, and execute permission bits.
+    ///
+    /// The returned bits retain their original positions.
     pub fn user(self) -> Self {
         self.intersection(Os9Attrs::PERM_USER)
     }
-    /// Return only the other permission flags
+    /// Returns only the read, write, and execute permission bits
+    /// for other users.
+    ///
+    /// The returned bits retain their original positions.
     pub fn other(self) -> Self {
         self.intersection(Os9Attrs::PERM_OTHER)
     }
-    /// Return whether any executable bit is set.
+    /// Returns `true` if any execute permission bit is set.
     pub fn is_executable(self) -> bool {
         self.intersects(Os9Attrs::E_OTHER|Os9Attrs::E_USER)
     }
-    /// Return whether any writable bit is set.
+    /// Returns `true` if any write permission bit is set.
     pub fn is_writable(self) -> bool {
         self.intersects(Os9Attrs::W_OTHER|Os9Attrs::W_USER)
     }
-    /// Return whether any readable bit is set.
+    /// Returns `true` if any read permission bit is set.
     pub fn is_readable(self) -> bool {
         self.intersects(Os9Attrs::R_OTHER|Os9Attrs::R_USER)
     }
-    /// Return whether a non-shareable flag is set.
+    /// Returns `true` if the non-shareable bit is set.
     pub fn is_non_shareable(self) -> bool {
         self.intersects(Os9Attrs::N_SHAREABLE)
     }
 }
 
+/// Formats the attributes using OS-9-style symbolic notation.
+///
+/// The representation consists of eight characters:
+///
+/// * `d` if the directory bit is set.
+/// * `s` if the non-shareable bit is set.
+/// * `e`, `w`, and `r` for other users' permissions.
+/// * `e`, `w`, and `r` for the owner's permissions.
+///
+/// A hyphen (`-`) represents an unset bit.
+///
+/// The characters appear in descending order of their corresponding
+/// bit positions.
+///
+/// # Examples
+///
+/// ```
+/// use delharc::header::os_9::Os9Attrs;
+///
+/// let attrs = Os9Attrs::TYPE_DIR
+///     | Os9Attrs::PERM_USER
+///     | Os9Attrs::R_OTHER;
+///
+/// assert_eq!(attrs.to_string(), "d---rewr");
+/// assert_eq!(Os9Attrs::all().to_string(), "dsewrewr");
+/// assert_eq!(Os9Attrs::empty().to_string(), "--------");
+/// ```
 impl fmt::Display for Os9Attrs {
     #[inline(never)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -96,6 +158,39 @@ impl fmt::Display for Os9Attrs {
     }
 }
 
+/// Converts OS-9 file attributes into Unix file mode bits.
+///
+/// The owner's permissions are mapped directly to the corresponding
+/// Unix owner permission bits.
+///
+/// Permissions for other users are mapped to both the Unix group
+/// and other permission bits.
+///
+/// The directory bit determines whether the resulting file type
+/// is a directory or a regular file.
+///
+/// The non-shareable bit is discarded because it has no direct
+/// equivalent in the Unix file mode representation.
+///
+/// No special Unix mode bits are set.
+///
+/// # Examples
+///
+/// ```
+/// use delharc::header::{os_9::Os9Attrs, unix::Permissions};
+///
+/// let attrs = Os9Attrs::TYPE_DIR
+///     | Os9Attrs::PERM_USER
+///     | Os9Attrs::R_OTHER
+///     | Os9Attrs::E_OTHER
+///     | Os9Attrs::N_SHAREABLE;
+///
+/// let permissions = Permissions::from(attrs);
+///
+/// assert_eq!(attrs.to_string(), "dse-rewr");
+/// assert_eq!(permissions.to_string(), "drwxr-xr-x");
+/// assert_eq!(permissions.bits(), 0o040755);
+/// ```
 impl From<Os9Attrs> for Permissions {
     fn from(attr: Os9Attrs) -> Permissions {
         let mut perm = Permissions::empty();
