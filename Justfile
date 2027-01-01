@@ -15,8 +15,8 @@ doc:
 
 # run all normal tests
 test:
-    cargo build --no-default-features
-    cargo test --no-default-features
+    TZ=Europe/Warsaw cargo build --no-default-features
+    TZ=Europe/Warsaw cargo test --no-default-features
     cargo build --no-default-features --features=chrono-compat
     cargo test --no-default-features --features=chrono-compat
     cargo build --no-default-features --features=lz,lh1,pm,lhx,fast-tree-build
@@ -35,8 +35,8 @@ test:
     cargo test --features=std,lz,lh1,pm,lhx,extend,fast-tree-build
     cargo build -r --features=std,lz,lh1,pm,lhx,extend,fast-tree-build
     cargo test -r --features=std,lz,lh1,pm,lhx,extend,fast-tree-build
-    cargo build --all-features
-    cargo test --all-features
+    TZ=Europe/Warsaw cargo build --all-features
+    TZ=Europe/Warsaw cargo test --all-features
     cargo build -r --all-features
     cargo test -r --all-features
 
