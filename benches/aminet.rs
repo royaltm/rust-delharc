@@ -13,7 +13,7 @@ static AMINET: &[(&str, &str)] = &[
     ("mods/8voic/AChristmasKiss.lha", "AChristmasKiss"),
     ("mods/8voic/Afterlife.lha", "Afterlife"),
     ("dev/misc/am-git.lha", "am-git/am-git"),
-    ("util/misc/LumiPass_1.2.lha", "LumiPass/LumiPass.lumidict"),
+    ("util/crypt/LumiPass.lha", "LumiPass/LumiPass.lumidict"),
     ("game/think/ttycity.lha", "ttycity-1.0.1/ttycity"),
 ];
 
