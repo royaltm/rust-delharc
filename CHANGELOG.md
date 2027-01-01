@@ -3,7 +3,7 @@ v0.9.0
 General changes:
 * `LhaHeader::parse_pathname` is now only available on `windows` and `unix` platforms.
 * `LhaHeader::parse_pathname_to_str` has been renamed to `LhaHeader::parse_pathname_display` and returns consistent results across all platforms.
-* `LhaHeader::parse_pathname_to_string` has been added and now is platform dependent returning results exactly like `LhaHeader::parse_pathname`. It is also only available on `windows` and `unix` platforms.
+* `LhaHeader::parse_pathname_to_string` has been added and it is platform dependent returning results exactly like `LhaHeader::parse_pathname`. It is also only available on `windows` and `unix` platforms.
 * `LhaHeader::append_pathname` has been added and can be used across all platforms with user supplied configuration.
 * Replaced `chrono` with `jiff` 1.1.1 because `chrono` is no longer maintained.
 * Added the optional `chrono-compat` feature for conversions between chrono and jiff timestamp types. Chrono is not enabled by the default features.
@@ -15,8 +15,10 @@ Breaking changes:
 * Unlike previous `LhaHeader::parse_pathname_to_str` implementation `LhaHeader::parse_pathname_display` returns consistent results across all platforms. The previous `parse_pathname_to_str` implementation was replacing \ (backslash) characters in file names on `windows` but not on `unix`. `LhaHeader::parse_pathname_display` is consistent with the `unix` implementation now.
 * Public timestamp APIs now use `jiff::civil::DateTime`, `jiff::Timestamp`, and `jiff::ZonedDateTime` instead of `chrono::NaiveDateTime`, `chrono::DateTime<chrono::Utc>`, and `chrono::DateTime<chrono::Local>`.
 * `TimestampResult::Naive` now contains `jiff::civil::DateTime`, and `TimestampResult::Utc` now contains `jiff::Timestamp`.
-* `parse_msdos_datetime()` now returns `Option<jiff::civil::DateTime>`. `parse_win_filetime()` now returns `Option<jiff::Timestamp>` instead of `chrono::LocalResult<chrono::DateTime<chrono::Utc>>`.
+* `parse_msdos_datetime()` now returns `Option<jiff::civil::DateTime>`.
+* `parse_win_filetime()` now returns `Option<jiff::Timestamp>`instead of `chrono::LocalResult<chrono::DateTime<chrono::Utc>>`, reflecting the inherently unambiguous nature of FILETIME timestamps.
 * `TimestampResult::to_naive_utc()` and `to_naive_local()` now return `Option<jiff::civil::DateTime>`, `to_utc()` returns `Option<jiff::Timestamp>`, and `to_local()` returns `Option<jiff::ZonedDateTime>`.
+* `TimestampResult::to_naive_local()` now converts UTC timestamps to civil date and time values in the system time zone. Previously, it was equivalent to `to_naive_utc()`. This method now requires the `std` feature.
 * The `From` implementations for `TimestampResult` now accept jiff types, including `jiff::ZonedDateTime`, instead of chrono types and `chrono::LocalResult`.
 * Jiff represents years `-9999..=9999`, while chrono accepted a wider range. Out-of-range FILETIME values now return `None`. Existing MS-DOS timestamps (1980–2107) and `u32` Unix timestamps are unaffected.
 * Date and time component accessors are inherent jiff methods, so the chrono `Datelike` and `Timelike` trait imports are no longer needed. Jiff uses `i16` for years and `i8` for month, day, hour, minute, and second, so explicit casts may need adjustment.
@@ -24,7 +26,18 @@ Breaking changes:
 New features:
 * `chrono-compat` adds `TimestampResult::from_chrono_naive()`, `TimestampResult::from_chrono()`, `TimestampResult::to_chrono_naive_utc()`, and `TimestampResult::to_chrono_utc()`. These conversions return `None` when a value cannot be represented by the target type. Enable the feature and keep a direct `chrono` dependency to use them.
 
+Improvements:
+* `ExtraHeaderIter` implements `Debug`, `Clone`, `FusedIterator` and provides custom `Iterator::size_hint()` method.
+
+Additions:
+* `CompressionMethod::as_str()` added.
+* `TimestampResult::to_zoned()` and `TimestampResult::to_naive_zoned()` added.
+
+Fixes:
+* Fixed the conversion of FILETIME timestamps preceding the Unix epoch that contain fractional seconds.
+
 Migration notes:
+* Replace `LhaHeader::parse_pathname_to_str()` calls with `LhaHeader::parse_pathname_display()` or consider using one of the new methods: `parse_pathname_to_string()` or `append_pathname()`.
 * Replace the `chrono` dependency with `jiff = "1"`. For `no_std`, use `jiff = { version = "1", default-features = false, features = ["alloc"] }`.
 * Use `jiff::civil::Date::new(y, m, d).ok()` instead of `NaiveDate::from_ymd_opt(y, m, d)`, and `jiff::civil::DateTime::new(y, m, d, h, min, s, 0).ok()` instead of `and_hms_opt(h, min, s)`.
 * Use `jiff::Timestamp::new(secs, nanos).ok()` instead of `Utc.timestamp_opt(secs, nanos)`, or `jiff::Timestamp::from_second(secs).ok()` when there are no fractional seconds.
@@ -32,7 +45,6 @@ Migration notes:
 * Use `ts.to_zoned_datetime(TimeZone::system())` instead of `dt.with_timezone(&Local)`, and `dt.to_zoned_datetime(TimeZone::system()).ok()` instead of `Local.from_local_datetime(dt).single()`.
 * Jiff 1.x uses the names `ZonedDateTime` and `to_zoned_datetime`; these were `Zoned` and `to_zoned` in jiff 0.2.
 * The existing `TimestampResult` display format is retained, including the ` UTC` suffix for UTC values.
-
 
 v0.8.1
 * Fixed `LhaHeader::parse_pathname()` and `LhaHeader::parse_pathname_to_str()`, where a filename in extra header was not stripped if it was "." or "..". (#18)
