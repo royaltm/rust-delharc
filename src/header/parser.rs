@@ -105,6 +105,8 @@ pub struct ExtraHeaderIter<'a> {
     header_len32: bool
 }
 
+impl core::iter::FusedIterator for ExtraHeaderIter<'_> {}
+
 impl<'a> Iterator for ExtraHeaderIter<'a> {
     /// A borrowed byte slice containing the extra header type
     /// identifier followed by the header's data.
@@ -134,6 +136,17 @@ impl<'a> Iterator for ExtraHeaderIter<'a> {
         self.header_length = len;
         self.data = data;
         Some(res)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.header_length == 0 {
+            return (0, Some(0));
+        }
+
+        let min_header_len = if self.header_len32 { 4 } else { 2 };
+        let upper = self.data.len() / min_header_len;
+
+        (usize::from(upper != 0), Some(upper))
     }
 }
 
@@ -860,5 +873,180 @@ mod tests {
                                             LhaHeaderError::CommonHeader);
         test_error(b"\x1F\0-lh0-\0\0\0\0\0\0\0\0\0\0\0\0\x20\x02\0\0M\x05\0\0\0\0\0\0",
                                             LhaHeaderError::Crc16Mismatch);
+    }
+
+    fn assert_iterator_contract<I>(mut iter: I, expected_len: usize)
+        where I: Iterator + core::iter::FusedIterator,
+    {
+        for remaining in (0..=expected_len).rev() {
+            let (lower, upper) = iter.size_hint();
+
+            assert!(
+                lower <= remaining,
+                "lower bound {lower} exceeds remaining count {remaining}"
+            );
+
+            if let Some(upper) = upper {
+                assert!(
+                    upper >= remaining,
+                    "upper bound {upper} is below remaining count {remaining}"
+                );
+            }
+
+            if remaining != 0 {
+                assert!(iter.next().is_some());
+            }
+        }
+
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+
+        for _ in 0..3 {
+            assert!(iter.next().is_none());
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+        }
+    }
+
+    fn assert_size_hint(mut iter: ExtraHeaderIter<'_>) {
+        loop {
+            let remaining = iter.clone().count();
+            let (lower, upper) = iter.size_hint();
+
+            assert!(lower <= remaining);
+
+            if let Some(upper) = upper {
+                assert!(remaining <= upper);
+            }
+
+            if iter.next().is_none() {
+                assert_eq!(remaining, 0);
+                assert_eq!(iter.size_hint(), (0, Some(0)));
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn extra_header_iter_empty_works() {
+        for header_len32 in [false, true] {
+            let iter_templ = ExtraHeaderIter {
+                header_length: 0,
+                header_len32,
+                data: &[],
+            };
+            let mut iter = iter_templ.clone();
+
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+
+            for _ in 0..3 {
+                assert_eq!(iter.next(), None);
+                assert_eq!(iter.size_hint(), (0, Some(0)));
+            }
+            assert_iterator_contract(iter_templ.clone(), 0);
+            assert_size_hint(iter_templ);
+        }
+    }
+
+    #[test]
+    fn extra_header_iter_size_hint16_works() {
+        let data = [
+            0x01,             5, 0,
+            0x02, b'a', b'b', 4, 0,
+            0x03, b'c',       0, 0,
+        ];
+
+        let iter_templ = ExtraHeaderIter {
+            header_length: 3,
+            header_len32: false,
+            data: &data,
+        };
+
+        let mut iter = iter_templ.clone();
+
+        assert_eq!(iter.size_hint(), (1, Some(6)));
+
+        assert_eq!(iter.next(), Some(&[0x01][..]));
+        assert_eq!(iter.size_hint(), (1, Some(4)));
+
+        assert_eq!(iter.next(), Some(&[0x02, b'a', b'b'][..]));
+        assert_eq!(iter.size_hint(), (1, Some(2)));
+
+        assert_eq!(iter.next(), Some(&[0x03, b'c'][..]));
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+
+        for _ in 0..3 {
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+        }
+
+        assert_iterator_contract(iter_templ.clone(), 3);
+        assert_size_hint(iter_templ);
+
+    }
+
+    #[test]
+    fn extra_header_iter_size_hint32_works() {
+        let data = [
+            0x01,             7, 0, 0, 0,
+            0x02, b'a', b'b',  6, 0, 0, 0,
+            0x03, b'c',        0, 0, 0, 0,
+        ];
+
+        let iter_templ = ExtraHeaderIter {
+            header_length: 5,
+            header_len32: true,
+            data: &data,
+        };
+
+        let mut iter = iter_templ.clone();
+
+        assert_eq!(iter.size_hint(), (1, Some(4)));
+
+        assert_eq!(iter.next(), Some(&[0x01][..]));
+        assert_eq!(iter.size_hint(), (1, Some(3)));
+
+        assert_eq!(iter.next(), Some(&[0x02, b'a', b'b'][..]));
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+
+        assert_eq!(iter.next(), Some(&[0x03, b'c'][..]));
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+
+        for _ in 0..3 {
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+        }
+
+        assert_iterator_contract(iter_templ.clone(), 3);
+        assert_size_hint(iter_templ);
+    }
+
+    #[test]
+    fn extra_header_iter_trailing_data_works() {
+        let data = [
+            0x01, 0, 0,
+            0xff, 0xff, 0xff,
+        ];
+
+        let mut iter = ExtraHeaderIter {
+            header_length: 3,
+            header_len32: false,
+            data: &data,
+        };
+
+        assert_eq!(iter.size_hint(), (1, Some(3)));
+        assert_eq!(iter.next(), Some(&[0x01][..]));
+
+        assert_eq!(iter.size_hint(), (0, Some(0)));
+
+        for _ in 0..3 {
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+        }
+    }
+
+    #[test]
+    fn extra_header_iter_is_fused() {
+        fn assert_fused<T: core::iter::FusedIterator>() {}
+
+        assert_fused::<ExtraHeaderIter<'static>>();
     }
 }
