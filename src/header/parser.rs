@@ -9,7 +9,12 @@ use crate::{
 };
 use super::*;
 
-/// Raw identifiers of extra headers.
+/// LHA extra header type identifiers.
+///
+/// Used to identify extra headers yielded by
+/// [`LhaHeader::iter_extra()`](super::LhaHeader::iter_extra).
+///
+/// Not all extra header types listed here are interpreted by the library.
 pub mod ext {
     /// The "Common" header's CRC-16 field will always be reset to 0 in the parsed header data.
     /// This is the necessary condition to verify header's checksum.
@@ -57,8 +62,43 @@ pub mod ext {
 }
 
 use ext::*;
-/// An iterator through extra headers, yielding the headers' raw content excluding
-/// the next header length field.
+
+/// An iterator over the extra headers of an LHA archive entry.
+///
+/// Each yielded byte slice consists of the extra header type identifier
+/// (the first byte) followed by the header's data, excluding the
+/// trailing length field of the next extra header.
+///
+/// Extra headers are yielded in archive order without allocating or
+/// copying their contents.
+///
+/// See the [`ext`] module for known extra header type identifiers.
+///
+/// This iterator is created by [`LhaHeader::iter_extra()`].
+///
+/// # Notes
+///
+/// For headers successfully parsed by [`LhaHeader::read()`], each
+/// yielded slice contains at least one byte.
+///
+/// If an [`LhaHeader`] is constructed or modified manually, the caller
+/// must ensure that its `level`, `first_header_len`, and `extra_headers`
+/// fields are mutually consistent. Otherwise, iteration may panic
+/// or yield invalid extra header data.
+///
+/// # Examples
+///
+/// ```
+/// use delharc::header::{LhaHeader, ext::EXT_HEADER_FILENAME};
+///
+/// fn raw_filename(header: &LhaHeader) -> Option<&[u8]> {
+///     header.iter_extra().find_map(|extra| match extra {
+///         [EXT_HEADER_FILENAME, data @ ..] => Some(data),
+///         _ => None,
+///     })
+/// }
+/// ```
+#[derive(Debug, Clone)]
 pub struct ExtraHeaderIter<'a> {
     data: &'a [u8],
     header_length: u32,
@@ -66,8 +106,17 @@ pub struct ExtraHeaderIter<'a> {
 }
 
 impl<'a> Iterator for ExtraHeaderIter<'a> {
+    /// A borrowed byte slice containing the extra header type
+    /// identifier followed by the header's data.
     type Item = &'a [u8];
-
+    /// Returns the next extra header, or `None` if the end of the
+    /// extra header chain has been reached.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the length of the current extra header exceeds
+    /// the remaining data or is insufficient to contain the next
+    /// header length field.
     fn next(&mut self) -> Option<Self::Item> {
         let header_length = self.header_length as usize;
         if header_length == 0 {
@@ -198,25 +247,49 @@ impl<R: Read> Parser<'_, R> {
 }
 
 impl LhaHeader {
-    /// Attempt to parse the LHA header. Return `Ok(Some(LhaHeader))` on success. Return `Ok(None)`
-    /// if the end of archive marker (a `0` byte) was encountered.
+    /// Reads and partially parses an LHA archive entry header from `rd`.
     ///
-    /// The method validates all length and checksum fields of the header, but does not parse extra
-    /// headers except:
+    /// Returns `Ok(Some(header))` on success, or `Ok(None)` if the
+    /// end-of-archive marker (a zero byte) or the end of the input
+    /// stream is encountered before reading a header.
     ///
-    /// * The ["Common"][EXT_HEADER_COMMON] header for validating the header's CRC-16 checksum.
-    /// * The ["MS-DOS Attributes"][EXT_HEADER_MSDOS_ATTRS] header for reading MS-DOS attributes.
-    /// * The ["File size"][EXT_HEADER_FILE_SIZES] header for reading 64-bit file size.
+    /// On successfully reading a header, `rd` is positioned immediately
+    /// after the header, at the beginning of the archived entry's data,
+    /// if any.
     ///
-    /// All extra header data is available as raw bytes and raw extra headers can be easily iterated
-    /// with the [`LhaHeader::iter_extra`] function.
+    /// This function validates header lengths and applicable header
+    /// checksums. Only the following extra header types are interpreted
+    /// during parsing:
     ///
-    /// [`LhaHeader`] methods can be further called on the returned object to attempt to parse the
-    /// additional properties of an archive entry.
+    /// * ["Common"][EXT_HEADER_COMMON] — header CRC-16 validation.
+    /// * ["MS-DOS Attributes"][EXT_HEADER_MSDOS_ATTRS] and
+    ///   ["Extended Attributes"][EXT_HEADER_EXT_ATTRS] — MS-DOS file
+    ///   attributes.
+    /// * ["File size"][EXT_HEADER_FILE_SIZES] — 64-bit file sizes
+    ///   in level 2 and 3 headers.
+    ///
+    /// The raw contents of the extra headers are available through
+    /// [`LhaHeader::extra_headers`] and can be iterated over using
+    /// [`LhaHeader::iter_extra()`].
+    ///
+    /// Additional archive entry properties can be obtained using the
+    /// parsing methods provided by [`LhaHeader`].
+    ///
+    /// # Notes
+    ///
+    /// * The CRC-16 field of the ["Common"][EXT_HEADER_COMMON] extra
+    ///   header is cleared during checksum validation and remains zero
+    ///   in the returned extra header data.
+    /// * For level 1 headers, the stored skip size is adjusted to exclude
+    ///   the extra headers, yielding the actual compressed data size.
+    /// * This function neither decompresses the archived entry's data
+    ///   nor validates its data checksum.
     ///
     /// # Errors
-    /// Returns an error from the underlying reading operations or because a malformed header was
-    /// encountered.
+    ///
+    /// Returns an error if an underlying read operation fails, an
+    /// unsupported header level is encountered, the header is malformed,
+    /// or header checksum validation fails.
     pub fn read<R: Read>(rd: &mut R) -> LhaResult<Option<LhaHeader>, R> {
         let mut parser = Parser {
             rd, 
@@ -422,11 +495,12 @@ impl LhaHeader {
         }))
     }
 
-    /// Return an iterator that will iterate through extra headers, yielding the headers' raw
-    /// data, excluding the next header length field.
+    /// Returns an iterator over the extra headers of this archive entry.
     ///
-    /// # Note
-    /// Each iterated slice will have at least the size of 1 byte containing the header identifier.
+    /// Extra headers are yielded in the order in which they appear in
+    /// the archive.
+    ///
+    /// See [`ExtraHeaderIter`] for the structure of the yielded byte slices.
     pub fn iter_extra(&self) -> ExtraHeaderIter<'_> {
         ExtraHeaderIter {
             data: &self.extra_headers,
@@ -537,7 +611,7 @@ pub(super) fn parse_pathname_append<P: PathOptions>(data: &[u8], path: &mut Stri
     }
 }
 
-/// Ensure field contains only allowed characters or convert according to PathOptions
+/// Ensures field contains only allowed characters and converts to string according to PathOptions
 /// and push to `out`.
 pub(super) fn raw_field_path_component_push<P: PathOptions>(data: &[u8], out: &mut String) {
     let index = data.iter().position(|c|
@@ -568,7 +642,7 @@ pub(super) fn raw_field_path_component_push<P: PathOptions>(data: &[u8], out: &m
     }
 }
 
-/// Ensure field contains only ASCII characters or replace non-ASCII with %HH
+/// Ensures field contains only ASCII characters and replaces non-ASCII with %HH.
 pub(super) fn raw_field_to_string(data: &[u8]) -> Cow<'_, str> {
     if let Some(index) = data.iter().position(|c| !(0x20..0x7f).contains(c))
     {

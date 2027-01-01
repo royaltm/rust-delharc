@@ -1,4 +1,4 @@
-//! # **LHA** header and related types.
+//! **LHA** header parsing and associated types.
 #[cfg(feature = "std")]
 use std::path::{PathBuf, MAIN_SEPARATOR};
 #[cfg(feature = "std")]
@@ -25,112 +25,164 @@ pub use parser::*;
 pub use timestamp::*;
 pub use unix::*;
 
-/// An object representing a partially parsed LHA header.
+/// A partially parsed representation of an LHA archive entry header.
 ///
-/// This object can be obtained from the [`LhaHeader::read`] function.
+/// Some fields retain their original binary representation and require
+/// further interpretation depending on the header level or archive OS.
+///
+/// An instance of this type can be obtained by calling [`LhaHeader::read()`].
+///
+/// Methods on this type provide higher-level access to header information,
+/// including pathname conversion, timestamp interpretation, and extra
+/// header processing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LhaHeader {
-    /// Header level: 0, 1, 2 or 3.
+    /// Header format level: 0, 1, 2, or 3.
     pub level: u8,
-    /// Raw compression identifier.
-    pub compression: [u8;5],
-    /// Compressed file size.
+    /// Raw compression method identifier.
+    pub compression: [u8; 5],
+    /// Compressed file size in bytes.
+    ///
+    /// For level 1 headers, the stored skip size is adjusted during
+    /// parsing to exclude the extra headers, yielding the actual
+    /// compressed data size.
     pub compressed_size: u64,
-    /// Original file size.
+    /// Original (uncompressed) file size in bytes.
     pub original_size: u64,
-    /// A raw filename for level 1 or 0 headers, might be empty. Always
-    /// empty in header levels 2 or 3.
+    /// Raw file name stored in the base header.
     ///
-    /// In this instance the filename is stored in extra headers.
+    /// This field may be empty in level 0 and 1 headers and is always
+    /// empty in level 2 and 3 headers, where the file name is stored
+    /// in extra headers instead.
     pub filename: Box<[u8]>,
-    /// MS-DOS attributes.
+    /// MS-DOS file attributes.
     pub msdos_attrs: MsDosAttrs,
-    /// File's last modified date, format depends on the header level.
+    /// Raw last modification timestamp, whose format depends on the
+    /// header level:
     ///
-    /// * Level 0 and 1 - MS-DOS format (no time zone).
-    /// * Level 2 and 3 - Unix timestamp (UTC).
+    /// * Levels 0 and 1: MS-DOS date and time (no time zone information).
+    /// * Levels 2 and 3: Unix timestamp (UTC).
     ///
-    /// The "last modified" timestamp can also be found in the extended area and
-    /// extra headers, as well as other kinds of timestamps (last access, created).
+    /// The last modification timestamp may also be stored in the
+    /// extended area or extra headers, along with other timestamps,
+    /// such as the last access and creation times.
     pub last_modified: u32,
-    /// A raw OS ID value.
+    /// Raw archive OS identifier.
     pub os_type: u8,
-    /// Uncompressed file's CRC-16.
+    /// CRC-16 checksum of the uncompressed file data.
     pub file_crc: u16,
-    /// An extended area as raw bytes.
+    /// Raw contents of the extended area.
     ///
-    /// Extended area is only present on header levels 0 and 1.
+    /// The extended area may be present only in level 0 and 1 headers.
     ///
-    /// The first byte of this area could be the OS ID in level 0 headers.
+    /// In level 0 headers, the first byte of this area may contain
+    /// the OS identifier.
     ///
-    /// It is unknown if this area is used on any level 1 header,
-    /// although the header structure allows for this area to exist.
+    /// Although the level 1 header format allows for an extended area,
+    /// its use in practice is not known.
     pub extended_area: Box<[u8]>,
-    /// The size of the first extra header.
+    /// Length of the first extra header in bytes, including the
+    /// type identifier and the next-header length field.
     ///
-    /// The extra headers are only present on header levels 1 and above.
+    /// A value of zero indicates that no extra headers are present.
+    ///
+    /// Extra headers are supported only in header levels 1 and above.
     pub first_header_len: u32,
-    /// The extra headers' data.
+    /// Raw contents of the extra header chain.
     ///
-    /// The extra headers are only present on header levels 1 and above.
+    /// Includes the type identifiers, header data, and next-header
+    /// length fields. The latter are 16-bit little-endian values
+    /// in level 1 and 2 headers, and 32-bit little-endian values
+    /// in level 3 headers.
+    ///
+    /// Use [`LhaHeader::iter_extra()`] to iterate over individual
+    /// extra headers without their trailing length fields.
+    ///
+    /// Extra headers are supported only in header levels 1 and above.
     pub extra_headers: Box<[u8]>,
 }
 
-/// This trait is used by [`LhaHeader::append_pathname()`] to determine how to
-/// convert file paths.
+/// Configures pathname conversion performed by [`LhaHeader::append_pathname()`].
 ///
-/// # Note
-/// For this trait to be implemented soundly `Self::is_separator(Self::SEPARATOR)`
-/// must return `true`.
+/// Implementations of this trait define the path separator, character
+/// replacement rules, and encoding of forbidden ASCII bytes.
+///
+/// Hexadecimal encoding takes precedence over separator replacement.
+/// Consequently, a character classified as both forbidden and a path
+/// separator is encoded rather than replaced.
+///
+/// # Implementation requirements
+///
+/// `Self::is_separator(Self::SEPARATOR)` must return `true`.
 pub trait PathOptions {
-    /// The destination separator of path components.
+    /// The character used to separate path components in the resulting
+    /// pathname.
     ///
-    /// # Note
     /// `Self::is_separator(Self::SEPARATOR)` must return `true`.
     const SEPARATOR: char = '/';
-    /// The character used to replace separator characters found in the
-    /// original file name. See [`Self::is_separator()`].
+    /// The character used to replace path separator characters occurring
+    /// within individual path components, including file names.
+    ///
+    /// See [`Self::is_separator()`].
     const REPLACEMENT: char = '_';
-    /// The character preceding the forbidden ASCII character encoded
-    /// as a hexadecimal code. See [`Self::is_forbidden()`].
+    /// The prefix character used in hexadecimal escape sequences
+    /// representing encoded bytes.
+    ///
+    /// See [`Self::is_forbidden()`].
     const CODE_PREFIX: char = '%';
-    /// Determines whether the character is one of the permitted path
-    /// separators for the destination platform.
+    /// Determines whether `c` is recognized as a path separator on the
+    /// destination platform.
     ///
-    /// When converting path components, including a file name, any character
-    /// for which this function returns `true` will be replaced with a
-    /// [`Self::REPLACEMENT`] character.
+    /// When converting individual path components, including file names,
+    /// characters for which this method returns `true` are replaced with
+    /// [`Self::REPLACEMENT`], unless they are subject to hexadecimal encoding.
     ///
-    /// # Note
-    /// `Self::is_separator(Self::SEPARATOR)` must return `true`.
+    /// Hexadecimal encoding takes precedence over separator replacement.
+    /// See [`Self::is_forbidden()`].
+    ///
+    /// # Implementation requirements
+    ///
+    /// This method must return `true` for [`Self::SEPARATOR`].
     fn is_separator(c: char) -> bool {
         c == Self::SEPARATOR
     }
-    /// Determines whether the ASCII character is forbidden in a path component
-    /// on the destination platform.
+    /// Determines whether the ASCII byte `c` is forbidden within a path
+    /// component on the destination platform.
     ///
-    /// When converting path components, including a file name, any character
-    /// for which this function returns `true` will be replaced with a
-    /// [`Self::CODE_PREFIX`] character followed by the hexadecimal code of the
-    /// original character.
+    /// When converting individual path components, including file names,
+    /// bytes for which this method returns `true` are encoded as escape
+    /// sequences consisting of [`Self::CODE_PREFIX`] followed by two
+    /// hexadecimal digits representing the original byte.
+    ///
+    /// Hexadecimal encoding takes precedence over separator replacement,
+    /// even if [`Self::is_separator()`] also returns `true` for the
+    /// corresponding character.
     ///
     /// # Note
-    /// This function should only check for ASCII codes between `0x20` and not
-    /// including `0x7F`. Codes outside of this range are converted by default.
+    ///
+    /// Implementations only need to consider printable ASCII bytes in
+    /// the range `0x20..0x7F`. Bytes outside this range are encoded
+    /// automatically.
     fn is_forbidden(_c: &u8) -> bool {
         false
     }
 }
 
-/// This object implements [`PathOptions`] with '/' as the only path separator,
-/// '_' as the separator replacement and '%' as the code prefix. Otherwise, all
-/// printable ASCII characters are allowed in path components.
+/// A platform-independent implementation of [`PathOptions`].
+///
+/// Uses `/` as the sole path separator, `_` as the separator
+/// replacement character, and `%` as the hexadecimal escape prefix.
+/// All other printable ASCII characters are permitted within
+/// path components.
 #[derive(Clone, Copy)]
 pub struct DefaultPathOptions;
 
 #[cfg(any(unix, windows))]
 #[cfg_attr(docsrs, doc(cfg(any(unix, windows))))]
-/// This object implements [`PathOptions`] for the current platform.
+/// A platform-specific implementation of [`PathOptions`].
+///
+/// Uses the path separator and character conversion rules appropriate
+/// for the current target platform.
 #[derive(Clone, Copy)]
 pub struct PlatformPathOptions;
 
@@ -154,15 +206,24 @@ impl Default for LhaHeader {
 }
 
 impl LhaHeader {
-    /// Return whether the archive is an empty directory or a symbolic link.
+    /// Determines whether the archive entry represents a directory or
+    /// a symbolic link.
     ///
-    /// This function returns `true` if either:
-    /// * The compression method is `-lhd-`,
-    /// * The compression method is `-lh0-` and the length of file data is `0`
-    ///   and either the filename is missing, but the directory is present, or
-    ///   a level `0|1` filename ends with a directory separator.
+    /// Returns `true` if either of the following conditions is met:
     ///
-    /// Otherwise this function returns `false`.
+    /// * The compression method is `-lh0-`,
+    ///   [`LhaHeader::original_size`] is zero, no non-empty "file name"
+    ///   extra header is present, and either:
+    ///   * [`LhaHeader::filename`] is empty and a non-empty "directory"
+    ///     extra header is present, or
+    ///   * [`LhaHeader::filename`] ends with a directory separator.
+    ///
+    /// Returns `false` otherwise.
+    ///
+    /// # Note
+    ///
+    /// Some early Amiga archivers used the `-lh0-` compression method
+    /// instead of `-lhd-` to represent directory entries.
     pub fn is_directory(&self) -> bool {
         self.compression_method().ok()
             .map(|cmp| match cmp {
@@ -191,11 +252,22 @@ impl LhaHeader {
             })
             .unwrap_or(false)
     }
-    /// Attempt to parse the `os_type` field and return the `OsType` enum on success.
+    /// Interprets the archive OS identifier as an [`OsType`].
     ///
-    /// Header level 0 doesn't have an OS ID field, but in this instance a first byte of
-    /// the extended area, if present, will be parsed as an `os_type` field.
-    /// Only UNIX, OS-9 and OS-9/68k will be recognized in this way.
+    /// Level 0 headers do not contain a dedicated OS identifier field.
+    /// For these headers, the first byte of [`LhaHeader::extended_area`],
+    /// if present, is interpreted as the OS identifier.
+    ///
+    /// Only Unix, OS-9, and OS-9/68k identifiers are recognized in this way.
+    ///
+    /// For level 0 headers, [`OsType::Generic`] is returned if the extended 
+    /// area is absent, the archive uses a PMarc compression method, or the
+    /// identifier corresponds to a recognized OS other than Unix, OS-9, or
+    /// OS-9/68k.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UnrecognizedOsType`] if the OS identifier is not recognized.
     pub fn parse_os_type(&self) -> Result<OsType, UnrecognizedOsType> {
         if self.level > 0 {
             OsType::try_from(self.os_type)
@@ -215,10 +287,18 @@ impl LhaHeader {
             Ok(OsType::Generic)
         }
     }
-    /// Attempt to parse the extra headers, extended area and as a last resort
-    /// the `last_modified` field taking into account the header level, and on
-    /// success return an instance of [`Timestamp`] or a
-    /// [`civil::DateTime`] wrapped in an `TimestampResult` enum.
+    /// Parses the last modification timestamp of the archived entry.
+    ///
+    /// Timestamp information is obtained from the following sources,
+    /// in order of precedence:
+    ///
+    /// * Unix or Windows timestamp extra headers.
+    /// * The extended area of level 0 headers, where applicable.
+    /// * The [`LhaHeader::last_modified`] field, interpreted according
+    ///   to the header level.
+    ///
+    /// See [`TimestampResult`] for the possible results of timestamp
+    /// conversion.
     pub fn parse_last_modified(&self) -> TimestampResult {
         for header in self.iter_extra() {
             match header {
@@ -249,121 +329,205 @@ impl LhaHeader {
             Timestamp::from_second(i64::from(self.last_modified)).ok().into()
         }
     }
-    /// Attempt to parse the `compression` method field and return the `CompressionMethod` enum on success.
+    /// Interprets the [`LhaHeader::compression`] field as a
+    /// [`CompressionMethod`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UnrecognizedCompressionMethod`] if the compression
+    /// method identifier is not recognized.
     pub fn compression_method(&self) -> Result<CompressionMethod, UnrecognizedCompressionMethod> {
         CompressionMethod::try_from(&self.compression)
     }
-    /// Search for the "directory" and a "file name" extra headers or parse the
-    /// [`LhaHeader::filename`] field and return a complete path to the file or
-    /// a directory, using separators depending on the current platform.
-    ///
-    /// This function converts all non-ASCII or control characters to "`%xx`"
-    /// sequences and all system specific directory separator characters to "`_`"
-    /// in file names.
-    ///
-    /// Malicious path components, like `..`, `.` or repeated separators (`//`)
-    /// are stripped from the path names.
-    ///
-    /// The returned path will end with the directory separator if either:
-    /// * the [`LhaHeader::filename`] field is empty, and the "file name" extra
-    ///   header is missing or empty, but there exists a non-empty "directory"
-    ///   header,
-    /// * the [`LhaHeader::filename`] field is non-empty and ends with a
-    ///   separator and the "file name" extra header is missing or empty.
-    ///
-    /// This may indicate that the entry was intended as a directory, but other
-    /// fields, like the size and compression field should also be consulted
-    /// before making decision on the type of this entry.
-    ///
+    /// Constructs and returns a complete path to the archived file or directory
+    /// from the "directory" and "file name" extra headers, falling back to the
+    /// [`LhaHeader::filename`] field when necessary.
+    /// 
+    /// Path components are separated using the platform-specific directory
+    /// separator.
+    /// 
+    /// This method encodes non-ASCII bytes and control characters as `%xx`
+    /// escape sequences, where `xx` represents two hexadecimal digits.
+    /// Platform-specific directory separator characters occurring within
+    /// file names are replaced with `_`.
+    /// 
+    /// Potentially unsafe path components, such as `..` and `.`, as well as
+    /// redundant path separators, are stripped from the parsed pathname.
+    /// 
+    /// The returned path ends with a directory separator if either of the
+    /// following conditions is met:
+    /// 
+    /// * The [`LhaHeader::filename`] field is empty and the "file name" extra
+    /// header is absent or empty, but a non-empty "directory" extra header
+    /// is present.
+    /// * The [`LhaHeader::filename`] field is non-empty and ends with a path
+    /// separator, and the "file name" extra header is absent or empty.
+    /// 
+    /// A trailing directory separator may indicate that the archive entry was
+    /// intended to represent a directory. However, other header fields, such as
+    /// the file size and compression method, should also be consulted when
+    /// determining the entry type.
+    /// 
     /// # Notes
-    ///
-    /// * If the path name could not be found the returned `PathBuf` will be empty.
-    /// * This method makes its best effort to return non-absolute path names,
-    ///   however it is not guaranteed. See [Security](#security) before using
-    ///   the path to create a file or a directory.
-    /// * If the archive OS is [`OsType::Amiga`] or is level 0 header the file
-    ///   name parsing terminates before the first `nul` character.
-    /// * On `Windows` each `:` character is converted to `_` and any illegal
-    ///   (`?*<>"|`) character is converted to a "`%xx`" sequence.
-    ///
-    /// To check if the [`Path`] ends with a directory separator, call
-    /// [`Path::has_trailing_sep()`] or you can polyfill the function until
-    /// it's going to be stabilized with:
-    ///
-    /// ```
-    /// use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
+    /// 
+    /// * If no pathname can be derived from the header, an empty [`PathBuf`]
+    /// is returned.
+    /// * This method makes a best-effort attempt to produce relative pathnames
+    /// but does not guarantee that the resulting pathname is relative.
+    /// See [Security](#security) before using the pathname to create a file
+    /// or directory.
+    /// * If the archive OS is [`OsType::Amiga`] or the header is a level 0
+    /// header, file name parsing stops at the first NUL character.
+    /// * On Windows, each `:` character is replaced with `_`, and characters
+    /// prohibited in file names (`?*<>"|`) are encoded as `%xx` escape
+    /// sequences.
+    /// 
+    /// To determine whether a [`Path`] ends with a directory separator, use
+    /// [`Path::has_trailing_sep()`]. Until this method is stabilized, the
+    /// following compatibility helper can be used to detect a trailing
+    /// platform-specific directory separator:
+    /// 
+    /// ```rust
+    /// use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+    /// 
     /// fn has_trailing_sep(path: &Path) -> bool {
     ///     path.as_os_str().as_encoded_bytes().last()
-    ///         .is_some_and(|&s| s == std::path::MAIN_SEPARATOR_STR.as_bytes()[0])
+    ///     .is_some_and(|&b| b == MAIN_SEPARATOR as u8)
     /// }
+    /// 
     /// let mut path = PathBuf::new();
     /// assert!(!has_trailing_sep(&path));
+    /// 
     /// path.push("foo");
     /// assert!(!has_trailing_sep(&path));
+    /// 
     /// path.push("");
     /// assert!(has_trailing_sep(&path));
     /// ```
+    /// 
+    /// # Availability
+    /// 
+    /// This method is available only on Unix and Windows platforms when the
+    /// `std` feature is enabled.
+    /// 
+    /// Alternatively, [`LhaHeader::parse_pathname_to_string()`] can also be used
+    /// in `no_std` builds.
     ///
     /// # Security
-    ///
-    /// The returned path comes from the archive and should not be trusted. This
-    /// method does not guarantee that the path is safe to use on the file system
-    /// of the target OS. It is up to the program that creates files to verify it.
-    ///
-    /// Checking [`Path::is_absolute()`] is not enough. On `Windows` a path like
-    /// `C:file.txt` is not absolute, but joining it to an output directory
-    /// discards that directory. The same happens with `/file.txt`, except that
-    /// the drive of the output directory is kept.
-    ///
-    /// While this method strips root directory separators and on **Windows**
-    /// converts `:` characters to `_`, users still should only accept paths
-    /// which consist solely of [`Component::Normal`] components:
-    ///
-    /// ```
+    /// 
+    /// The returned pathname originates from the archive and must not be trusted.
+    /// This method does not guarantee that the pathname is safe to use on the
+    /// filesystem of the target OS. It is the responsibility of the calling
+    /// application to validate the pathname and ensure that subsequent filesystem
+    /// operations are performed safely.
+    /// 
+    /// ## Pathname validation
+    /// 
+    /// Checking [`Path::is_absolute()`] alone is insufficient. On Windows, a
+    /// drive-relative path such as `C:file.txt` is not absolute, yet joining it
+    /// to an output directory replaces that directory entirely. Similarly, a
+    /// rooted path such as `/file.txt` replaces the directory portion of the
+    /// output path while retaining its drive prefix, if present.
+    /// 
+    /// Although this method strips root directory separators and, on Windows,
+    /// replaces `:` characters with `_`, callers should only accept non-empty
+    /// pathnames consisting exclusively of [`Component::Normal`] components:
+    /// 
+    /// ```rust
     /// use std::path::{Component, Path};
-    ///
-    /// fn is_path_safe(output_path: &Path) -> bool {
-    ///     !output_path.as_os_str().is_empty() &&
-    //          !output_path.is_absolute() &&
-    ///             output_path.components().all(|c|
-    ///                 matches!(c, Component::Normal(_)))
+    /// 
+    /// fn is_relative_normal_path(path: &Path) -> bool {
+    ///     !path.as_os_str().is_empty() &&
+    ///     path.components().all(|c|
+    ///         matches!(c, Component::Normal(_)))
     /// }
-    ///
-    /// assert!(is_path_safe(Path::new("docs/readme.txt")));
-    /// assert!(!is_path_safe(Path::new("../file.txt")));
-    /// assert!(!is_path_safe(Path::new("/file.txt")));
+    /// 
+    /// assert!(is_relative_normal_path(Path::new("docs/readme.txt")));
+    /// assert!(!is_relative_normal_path(Path::new("../file.txt")));
+    /// assert!(!is_relative_normal_path(Path::new("/file.txt")));
     /// #[cfg(windows)]
-    /// assert!(!is_path_safe(Path::new("C:file.txt")));
+    /// {
+    ///     assert!(!is_relative_normal_path(Path::new("C:file.txt")));
+    ///     assert!(!is_relative_normal_path(Path::new(r"\file.txt")));
+    ///     assert!(!is_relative_normal_path(Path::new(r"\\server\share\file.txt")));
+    /// }
     /// ```
-    ///
-    /// None of this detects symbolic links already present in the output
-    /// directory, existing files, or reserved names, e.g. `NUL` on `Windows`.
-    ///
-    /// # `no_std`
-    ///
-    /// This method is only available with `std` feature enabled and only on
-    /// `unix` and `windows` platforms.
-    ///
-    /// Otherwise, [`LhaHeader::parse_pathname_to_string()`] can be used instead.
+    /// 
+    /// This check provides lexical validation only and does not establish that
+    /// the pathname is safe for filesystem operations.
+    /// 
+    /// ## Windows-specific considerations
+    /// 
+    /// Windows pathname semantics introduce additional concerns that cannot
+    /// necessarily be detected by inspecting path components alone:
+    /// 
+    /// * Reserved device names, such as `CON`, `PRN`, `AUX`, `NUL`, `COM1`
+    /// and `LPT1`, may refer to devices rather than ordinary files, even
+    /// when followed by a file extension.
+    /// * Trailing spaces and periods in path components may be ignored or
+    /// otherwise interpreted differently by certain Windows filesystem APIs.
+    /// * Case-insensitive pathname resolution may cause distinct archive entries
+    /// to refer to the same filesystem object.
+    /// * Alternate data streams can be addressed using the `:` character.
+    /// Although this method replaces that character with `_` on Windows,
+    /// callers using other pathname conversion configurations should be
+    /// aware of this behaviour.
+    /// * UNC paths, device namespace paths and verbatim paths have special
+    /// interpretation rules.
+    /// * Directory junctions and other reparse points may redirect filesystem
+    /// operations outside the intended output directory.
+    /// 
+    /// Furthermore, pathname conversion is not necessarily one-to-one.
+    /// Different archive pathnames may be converted to the same pathname,
+    /// potentially causing files to be overwritten.
+    /// 
+    /// ## Filesystem-level validation
+    /// 
+    /// Callers should ensure that the destination path remains within the
+    /// intended extraction directory.
+    /// 
+    /// [`std::path::absolute()`] can be used to obtain an absolute pathname
+    /// without requiring the target to exist. However, it does not resolve
+    /// symbolic links and does not necessarily eliminate parent-directory
+    /// components. An absolute pathname is not necessarily a safe pathname.
+    /// 
+    /// [`std::fs::canonicalize()`] can be used to resolve an existing pathname
+    /// to its canonical absolute form, resolving symbolic links and
+    /// normalizing path components in the process.
+    /// 
+    /// For existing destinations, callers may canonicalize both the extraction
+    /// directory and the destination path and use [`Path::starts_with()`] to
+    /// check whether the latter is contained within the former.
+    /// 
+    /// When creating a file that does not yet exist, canonicalization can
+    /// instead be performed on its existing parent directory. If the parent
+    /// directory does not exist either, additional care must be taken when
+    /// creating the intermediate directories.
+    /// 
+    /// Neither lexical validation nor canonicalization alone protects against
+    /// filesystem changes occurring between validation and subsequent
+    /// filesystem operations (TOCTOU race conditions).
+    /// 
+    /// Callers should also account for existing files, symbolic links,
+    /// directory junctions, reserved names and pathname collisions. When
+    /// extracting untrusted archives into directories that may be modified
+    /// concurrently, platform-specific filesystem APIs may be necessary to
+    /// enforce extraction directory boundaries reliably.
     ///
     /// [`Path`]: std::path::Path
     /// [`Path::has_trailing_sep()`]: std::path::Path::has_trailing_sep()
     /// [`Path::is_absolute()`]: std::path::Path::is_absolute()
+    /// [`Path::starts_with()`]: std::path::Path::starts_with
     /// [`Component::Normal`]: std::path::Component::Normal
     #[cfg(all(feature = "std", any(unix, windows)))]
     #[cfg_attr(docsrs, doc(cfg(all(feature = "std", any(unix, windows)))))]
     pub fn parse_pathname(&self) -> PathBuf {
         self.parse_pathname_to_string().into()
     }
-    /// New code should use [`LhaHeader::parse_pathname_display()`] instead.
+    /// Deprecated alias for [`LhaHeader::parse_pathname_display()`].
     ///
-    /// Search for the "directory" and a "file name" extra headers or parse the
-    /// [`LhaHeader::filename`] field and return a complete path to the file or
-    /// a directory, separated by '`/`' characters.
-    ///
-    /// [`LhaHeader::parse_pathname_to_string()`] is a similar method but returns
-    /// the same results as [`LhaHeader::parse_pathname()`] and is platform
-    /// dependent.
+    /// Unlike [`LhaHeader::parse_pathname_to_string()`], this method
+    /// performs platform-independent pathname conversion.
     #[deprecated(
         since = "0.9.0",
         note = "Use `parse_pathname_display` instead"
@@ -372,22 +536,31 @@ impl LhaHeader {
     pub fn parse_pathname_to_str(&self) -> String {
         self.parse_pathname_display()
     }
-    /// Search for the "directory" and a "file name" extra headers or parse the
-    /// [`LhaHeader::filename`] field and return a complete path to the file or
-    /// a directory, using separators depending on the current platform.
-    ///
-    /// The returned path contents matches exactly the result returned from
-    /// [`LhaHeader::parse_pathname()`] with a different result type.
-    ///
-    /// This function is only available on `unix` or `windows` platforms,
-    /// however `std` feature is not required.
-    ///
+    /// Constructs and returns a complete path to the archived file or directory
+    /// from the "directory" and "file name" extra headers, falling back to the
+    /// [`LhaHeader::filename`] field when necessary.
+    /// 
+    /// Path components are separated using the platform-specific directory
+    /// separator.
+    /// 
+    /// This method performs exactly the same pathname conversion as
+    /// [`LhaHeader::parse_pathname()`], but returns a [`String`] instead of
+    /// a [`PathBuf`].
+    /// 
+    /// # Availability
+    /// 
+    /// This method is available only on Unix and Windows platforms and does
+    /// not require the `std` feature.
+    /// 
+    /// For other platforms or customizable pathname conversion, see
+    /// [`LhaHeader::append_pathname()`].
+    /// 
     /// # Security
-    ///
-    /// Please consult [`LhaHeader::parse_pathname()`] for the details on `unix`
-    /// and `windows` platforms.
-    ///
-    /// For other platforms, please see [`LhaHeader::append_pathname()`].
+    /// 
+    /// See the [Security] section of [`LhaHeader::parse_pathname()`].
+    /// 
+    /// [`PathBuf`]: std::path::PathBuf
+    /// [Security]: LhaHeader::parse_pathname#security
     #[cfg(any(unix, windows))]
     #[cfg_attr(docsrs, doc(cfg(any(unix, windows))))]
     pub fn parse_pathname_to_string(&self) -> String {
@@ -395,76 +568,86 @@ impl LhaHeader {
         self.append_pathname::<PlatformPathOptions>(&mut path);
         path
     }
-    /// Search for the "directory" and a "file name" extra headers or parse the
-    /// [`LhaHeader::filename`] field and return a complete path to the file or
-    /// a directory, separated by '`/`' characters.
-    ///
-    /// The returned path contents is independent from the current platform and
-    /// **can be incompatible** with the current platform.
-    ///
-    /// This method should be used primarily to present the archive content
-    /// rather than extracting it.
-    ///
-    /// For the platform compatible path, users should call [`LhaHeader::parse_pathname`]
-    /// or [`LhaHeader::parse_pathname_to_string`] instead on `unix` and `windows`
-    /// platforms.
-    ///
-    /// For other platforms, please see [`LhaHeader::append_pathname()`].
+    /// Constructs and returns a complete path to the archived file or directory
+    /// from the "directory" and "file name" extra headers, falling back to the
+    /// [`LhaHeader::filename`] field when necessary.
+    /// 
+    /// Path components are separated by `/` characters.
+    /// 
+    /// The resulting pathname is platform-independent and **may be incompatible**
+    /// with the filesystem conventions of the current platform.
+    /// 
+    /// This method is intended primarily for displaying archive contents and should
+    /// not be relied upon to produce pathnames suitable for filesystem operations.
+    /// 
+    /// On Unix and Windows platforms, use [`LhaHeader::parse_pathname`] or
+    /// [`LhaHeader::parse_pathname_to_string`] instead to obtain a pathname
+    /// compatible with the current platform.
+    /// 
+    /// For other platforms, see [`LhaHeader::append_pathname()`] for customizable
+    /// pathname conversion.
     pub fn parse_pathname_display(&self) -> String {
         let mut path = String::new();
         self.append_pathname::<DefaultPathOptions>(&mut path);
         path
     }
-    /// Search for the "directory" and a "file name" extra headers or parse the
-    /// [`LhaHeader::filename`] field, build a complete path to the file or
-    /// a directory using provided configuration and append the result to `out`.
+    /// Constructs a complete path to the archived file or directory from the
+    /// "directory" and "file name" extra headers, falling back to the
+    /// [`LhaHeader::filename`] field when necessary, according to the specified
+    /// configuration, and appends the result to `out`.
+    /// 
+    /// The existing contents of `out` are preserved. If both `out` and the parsed
+    /// path are non-empty, a path separator is appended before the parsed path.
+    /// 
+    /// Path components are separated by [`PathOptions::SEPARATOR`] characters.
+    /// 
+    /// Use [`DefaultPathOptions`] as `P` to reproduce the pathname conversion
+    /// performed by [`LhaHeader::parse_pathname_display()`].
+    /// 
+    /// On Unix and Windows platforms callers can use [`PlatformPathOptions`]
+    /// to reproduce the pathname conversion performed by
+    /// [`LhaHeader::parse_pathname`] and [`LhaHeader::parse_pathname_to_string`].
+    /// 
+    /// Alternatively, callers can provide their own implementation of
+    /// [`PathOptions`] to customize pathname conversion.
+    /// 
+    /// This method encodes non-ASCII bytes, control characters, and forbidden
+    /// characters as escape sequences consisting of [`PathOptions::CODE_PREFIX`]
+    /// followed by two hexadecimal digits. Platform-specific directory separator
+    /// characters occurring within file names are replaced with
+    /// [`PathOptions::REPLACEMENT`].
     ///
-    /// The existing content of `out` is not cleared.
-    ///
-    /// The path components will be separated using [`PathOptions::SEPARATOR`]
-    /// characters.
-    ///
-    /// Use [`DefaultPathOptions`] as `P` for compatibility with
-    /// [`LhaHeader::parse_pathname_display()`].
-    ///
-    /// On `unix` or `windows` `std` platform callers can use
-    /// [`PlatformPathOptions`] for compatibility with [`LhaHeader::parse_pathname`]
-    /// and [`LhaHeader::parse_pathname_to_string`].
-    ///
-    /// Otherwise, users can implement their own [`PathOptions`] object
-    /// to customize the file path conversion.
-    ///
-    /// This function converts all non-ASCII, control or forbidden characters
-    /// to [`PathOptions::CODE_PREFIX`] + "`xx`" sequences and all system
-    /// specific directory separator characters to [`PathOptions::REPLACEMENT`]
-    /// in file names.
-    ///
-    /// Malicious path components, like `..`, `.` or repeated separators are
-    /// stripped from the path names.
-    ///
-    /// The returned path will end with the directory separator if either:
-    /// * the [`LhaHeader::filename`] field is empty, and the "file name" extra
-    ///   header is missing or empty, but there exists a non-empty "directory"
-    ///   header,
-    /// * the [`LhaHeader::filename`] field is non-empty and ends with a
-    ///   separator and the "file name" extra header is missing or empty.
-    ///
-    /// This may indicate that the entry was intended as a directory, but other
-    /// fields, like the size and compression field should also be consulted
-    /// before making decision on the type of this entry.
-    ///
+    /// Potentially unsafe path components, such as `..` and `.`, as well as
+    /// redundant path separators, are stripped from the parsed pathname.
+    /// 
+    /// The parsed pathname ends with a directory separator if either of the
+    /// following conditions is met:
+    /// 
+    /// * The [`LhaHeader::filename`] field is empty and the "file name" extra
+    /// header is absent or empty, but a non-empty "directory" extra header
+    /// is present.
+    /// * The [`LhaHeader::filename`] field is non-empty and ends with a path
+    /// separator, and the "file name" extra header is absent or empty.
+    /// 
+    /// A trailing directory separator may indicate that the archive entry was
+    /// intended to represent a directory. However, other header fields, such as
+    /// the file size and compression method, should also be consulted when
+    /// determining the entry type.
+    /// 
     /// # Notes
-    ///
-    /// * If the path name could not be found nothing will be appended to `out`.
-    /// * This method makes its best effort to append non-absolute path names,
-    ///   however it is not guaranteed. See [Security](#security) before using
-    ///   the path to create a file or a directory.
-    /// * If the archive OS is [`OsType::Amiga`] or is level 0 header the file
-    ///   name parsing terminates before the first `nul` character.
+    /// 
+    /// * If no pathname can be derived from the header, nothing is appended
+    /// to `out`.
+    /// * This method makes a best-effort attempt to produce relative pathnames
+    /// but does not guarantee that the resulting pathname is relative.
+    /// See [Security](#security) before using the pathname to create a file
+    /// or directory.
+    /// * If the archive OS is [`OsType::Amiga`] or the header is a level 0
+    /// header, file name parsing stops at the first NUL character.
     ///
     /// # Security
     ///
-    /// The returned path comes from the archive and should not be trusted. This
+    /// The parsed path comes from the archive and should not be trusted. This
     /// method does not guarantee that the path is safe to use on the file system
     /// of the target OS. It is up to the program that creates files to verify it.
     ///
@@ -526,19 +709,26 @@ impl LhaHeader {
             }
         }
     }
-    /// Attempts to find and return the file comment field in extended header data.
+    /// Extracts and returns the comment associated with the archived entry.
     ///
-    /// The extra headers are searched for [`EXT_HEADER_COMMENT`] or [`EXT_HEADER_METADATA`]
-    /// header types and the content of the first found header is returned.
+    /// Searches for the first non-empty comment in extra headers of type
+    /// [`EXT_HEADER_COMMENT`] or [`EXT_HEADER_METADATA`].
     ///
-    /// The routine converts all non-ASCII or control characters to `%xx` sequences.
+    /// Non-ASCII bytes and control characters are encoded as `%xx` escape
+    /// sequences, where `xx` represents two hexadecimal digits.
     ///
     /// # Notes
-    /// Some archives made on [`OsType::Amiga`] can have a comment embedded in the filename field
-    /// after the `nul` character. If the comment could not be found in extra headers, an attempt
-    /// is made to extract the comment from the filename field if the archive OS supports it.
     ///
-    /// If the compression type is `-pm?-` the whole extended area is returned as a comment.
+    /// If no comment is found in the extra headers, additional sources
+    /// are examined depending on the archive format:
+    ///
+    /// * For PMarc archives (compression identifiers beginning with `-pm`),
+    ///   the extended area is interpreted as a comment.
+    /// * For Amiga archives and level 0 archives with a generic OS
+    ///   identifier, a comment may follow the first NUL character in
+    ///   the raw file name.
+    ///
+    /// Returns `None` if no comment can be obtained.
     pub fn parse_comment(&self) -> Option<Cow<'_, str>> {
         let mut raw_filename = &self.filename[..];
         for header in self.iter_extra() {
@@ -571,13 +761,26 @@ impl LhaHeader {
             None
         }
     }
-    /// Attempt to parse the extra headers, the extended area of header level 0,
-    /// to find the UNIX User-ID and Group-ID fields, and on success return a
-    /// tuple of `(UID, GID)`.
+    /// Extracts the Unix user and group identifiers associated with the
+    /// archived entry.
+    ///
+    /// Searches the extra headers and, where applicable, the extended
+    /// area of level 0 headers.
+    ///
+    /// Returns a tuple of `(UID, GID)`, or `None` if the identifiers
+    /// cannot be obtained.
     ///
     /// # Note
-    /// The UID and GID values should be considered with a reservation, especially
-    /// if an archive was not created on a UNIX operating system.
+    ///
+    /// The returned identifiers may not be meaningful on the target
+    /// system, particularly if the archive originated from a different
+    /// operating system.
+    ///
+    /// # Security
+    ///
+    /// The returned identifiers originate from the archive and must not
+    /// be trusted. Callers should not restore file ownership without
+    /// applying an appropriate ownership policy.
     pub fn parse_unix_uid_gid(&self) -> Option<(u16, u16)> {
         for header in self.iter_extra() {
             if let [EXT_HEADER_UNIX_UIDGID, data @ ..] = header &&
@@ -601,29 +804,45 @@ impl LhaHeader {
         }
         None
     }
-    /// Attempt to parse the extra headers, the extended area of header level 0,
-    /// to find the UNIX permissions, and on success return an instance of
-    /// [`Permissions`] flags.
+    /// Extracts the Unix permission flags associated with the archived
+    /// entry.
+    ///
+    /// Searches the extra headers and, where applicable, the extended
+    /// area of level 0 headers.
+    ///
+    /// Returns [`Permissions`] flags, or `None` if permission information
+    /// cannot be obtained.
+    ///
+    /// OS-9 attributes are converted to their Unix equivalents.
     ///
     /// # Note
-    /// The [`Permissions`] object properly identifies permission flags only
-    /// if the file was created on UNIX, OS-9 or OS-9/68k operating systems.
     ///
-    /// The permissions are converted from OS-9 attributes on non UNIX
-    /// originating file.
+    /// The returned flags are meaningful primarily for archives
+    /// originating from Unix, OS-9, or OS-9/68k systems.
+    ///
+    /// # Security
+    ///
+    /// The returned permissions originate from the archive and must not
+    /// be trusted. Callers should apply an appropriate permission policy
+    /// before restoring them on the target filesystem.
     pub fn parse_unix_permissions(&self) -> Option<Permissions> {
         match self.parse_extended_attrs()? {
             Ok(perm) => Some(perm),
             Err(os9_attr) => Some(os9_attr.into())
         }
     }
-    /// Attempt to parse the extra headers, the extended area of header level 0,
-    /// to find the OS-9 permissions, and on success return an instance of
-    /// [`Os9Attrs`] flags.
+    /// Extracts the OS-9 attributes associated with the archived entry.
+    ///
+    /// Searches the extra headers and, where applicable, the extended
+    /// area of level 0 headers.
+    ///
+    /// Returns [`Os9Attrs`] flags, or `None` if attribute information
+    /// cannot be obtained.
     ///
     /// # Note
-    /// The [`Os9Attrs`] object properly identifies attributes flags only
-    /// if the file was created on OS-9 or OS-9/68k operating systems.
+    ///
+    /// The returned attributes are meaningful primarily for archives
+    /// originating from OS-9 or OS-9/68k systems.
     pub fn parse_os_9_attrs(&self) -> Option<Os9Attrs> {
         self.parse_extended_attrs()?.err()
     }
@@ -689,7 +908,31 @@ fn is_dir_separator(c: char) -> bool {
     matches!(c, '/'|'\\')
 }
 
-/// Returns a `jiff::civil::DateTime` on success from MS-DOS timestamp format.
+/// Parses a packed 32-bit MS-DOS date and time value.
+///
+/// The upper 16 bits encode the date, and the lower 16 bits
+/// encode the time with a resolution of two seconds.
+///
+/// The representable year range is 1980–2107.
+///
+/// The MS-DOS date and time format does not contain time zone
+/// information and therefore represents a civil date and time
+/// rather than an absolute instant.
+///
+/// Returns `None` if the encoded date or time is invalid.
+///
+/// # Examples
+///
+/// ```
+/// use delharc::header::parse_msdos_datetime;
+///
+/// let dt = parse_msdos_datetime(0x0021_0000).unwrap();
+/// assert_eq!(dt.year(), 1980);
+/// assert_eq!(dt.month(), 1);
+/// assert_eq!(dt.day(), 1);
+///
+/// assert!(parse_msdos_datetime(0).is_none());
+/// ```
 ///
 /// ```text
 /// bit   24       16        8        0
@@ -724,9 +967,18 @@ pub fn parse_msdos_datetime(ts: u32) -> Option<civil::DateTime> {
     .ok()
 }
 
-/// Returns a `jiff::Timestamp` on success from Windows [FILETIME] format.
+/// Parses a 64-bit Windows [FILETIME] timestamp.
 ///
-/// [FILETIME]: https://docs.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-filetime
+/// The value represents the number of 100-nanosecond intervals
+/// elapsed since January 1, 1601, at 00:00:00 UTC.
+///
+/// The returned timestamp represents an absolute instant and
+/// preserves the full precision of the encoded value.
+///
+/// Returns `None` if the resulting timestamp is outside the
+/// representable range of [`Timestamp`].
+///
+/// [FILETIME]: https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ns-minwinbase-filetime
 pub fn parse_win_filetime(filetime: u64) -> Option<Timestamp> {
     let ft = i64::try_from(filetime)
         .ok()?
@@ -807,6 +1059,9 @@ mod tests {
 
     #[test]
     fn path_options_works() {
+        assert!(DefaultPathOptions::is_separator(DefaultPathOptions::SEPARATOR));
+        #[cfg(any(unix, windows))]
+        assert!(PlatformPathOptions::is_separator(PlatformPathOptions::SEPARATOR));
         assert_eq!(DefaultPathOptions::SEPARATOR, '/');
         assert_eq!(DefaultPathOptions::REPLACEMENT, '_');
         assert_eq!(DefaultPathOptions::CODE_PREFIX, '%');
