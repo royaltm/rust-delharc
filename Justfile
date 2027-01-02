@@ -46,6 +46,10 @@ test-long:
     cargo test --no-default-features --features=std,lh1,lz,pm,extend,fast-tree-build -- --nocapture --ignored
     TEST_LONG_FILES=1 cargo test -r --no-default-features --features=std,lh1,lz,pm,extend,fast-tree-build -- --nocapture --ignored
 
+# run miri tests
+miri:
+     cargo +nightly miri test --lib
+
 # run clippy tests
 clippy:
     touch src/lib.rs
