@@ -34,6 +34,29 @@ bitflags! {
     /// for a particular file type. Use the dedicated file type
     /// predicate methods instead.
     ///
+    /// # Examples
+    ///
+    /// To check specific permissions for individual permission classes,
+    /// combine [`Self::user()`], [`Self::group()`], or [`Self::other()`]
+    /// with [`Self::is_executable()`], [`Self::is_writable()`] or
+    /// [`Self::is_readable()`]:
+    ///
+    /// ```
+    /// use delharc::header::Permissions;
+    ///
+    /// let perm = Permissions::from_bits_truncate(0o100750);
+    ///
+    /// assert!(perm.user().is_executable());
+    /// assert!(perm.user().is_writable());
+    /// assert!(perm.user().is_readable());
+    /// assert!(perm.group().is_executable());
+    /// assert!(!perm.group().is_writable());
+    /// assert!(perm.group().is_readable());
+    /// assert!(!perm.other().is_executable());
+    /// assert!(!perm.other().is_writable());
+    /// assert!(!perm.other().is_readable());
+    /// ```
+    ///
     /// [`LhaHeader::parse_unix_permissions`]: super::LhaHeader::parse_unix_permissions
     pub struct Permissions: u16 {
         /// Execute/search permission for others

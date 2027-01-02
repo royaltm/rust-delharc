@@ -32,6 +32,26 @@ bitflags! {
     /// When extracting untrusted archives, callers should validate the
     /// resulting permissions before applying them.
     ///
+    /// # Examples
+    ///
+    /// To check specific permissions for individual permission classes,
+    /// combine [`Self::user()`] or [`Self::other()`] with
+    /// [`Self::is_executable()`], [`Self::is_writable()`] or
+    /// [`Self::is_readable()`]:
+    ///
+    /// ```
+    /// use delharc::header::Os9Attrs;
+    ///
+    /// let attrs = Os9Attrs::PERM_USER | Os9Attrs::R_OTHER;
+    ///
+    /// assert!(attrs.user().is_executable());
+    /// assert!(attrs.user().is_writable());
+    /// assert!(attrs.user().is_readable());
+    /// assert!(!attrs.other().is_executable());
+    /// assert!(!attrs.other().is_writable());
+    /// assert!(attrs.other().is_readable());
+    /// ```
+    ///
     /// [`LhaHeader::parse_os_9_attrs`]: super::LhaHeader::parse_os_9_attrs
     pub struct Os9Attrs: u8 {
         /// Read permission for the owner

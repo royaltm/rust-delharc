@@ -819,6 +819,7 @@ impl LhaHeader {
     /// cannot be obtained.
     ///
     /// OS-9 attributes are converted to their Unix equivalents.
+    /// See [`From<Os9Attrs> for Permissions`](Permissions#impl-From%3COs9Attrs%3E-for-Permissions).
     ///
     /// # Note
     ///
