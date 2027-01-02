@@ -982,7 +982,7 @@ pub fn parse_msdos_datetime(ts: u32) -> Option<civil::DateTime> {
 pub fn parse_win_filetime(filetime: u64) -> Option<Timestamp> {
     let ft = i64::try_from(filetime)
         .ok()?
-        .checked_sub(116_444_736_000_000_000)?;
+        - 116_444_736_000_000_000;
     let secs = ft / 10_000_000;
     let nanos = (ft % 10_000_000) as i32 * 100;
     Timestamp::new(secs, nanos).ok()
