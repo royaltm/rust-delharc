@@ -1,38 +1,94 @@
-//! Proxy `I/O` tools.
+//! I/O abstractions for `std` and `no_std` environments.
+//!
+//! This module provides a minimal subset of the functionality of
+//! `std::io`, allowing the library to operate independently of the
+//! Rust standard library.
+//!
+//! With the `std` feature enabled, types implementing
+//! `std::io::Read` are automatically supported.
+//!
+//! Without the `std` feature, the [`Read`] trait provides the
+//! interface for reading archive data and decompressed contents.
 use core::cmp;
 #[cfg(not(feature = "std"))]
 use core::fmt;
 #[cfg(feature = "std")]
 use std::io;
 
-/// This trait is an implementation vessel that bridges the `std` and `no_std` version
-/// of this library.
+/// A trait for reading byte streams in `std` and `no_std` environments.
 ///
-/// With `std` feature enabled this trait is implemented for all types that implement
-/// [`io::Read`].
+/// This trait provides a common I/O abstraction used throughout the library,
+/// independently of whether the Rust standard library is available.
 ///
-/// Without `std` this trait is only implemented for `&[u8]` and can be implemented for
-/// other types as well.
+/// # With the `std` feature
 ///
-/// When using with `std` this trait should be ignored by user code and instead the callers
-/// should rely on the `std` [`io::Read`] trait.
+/// This trait is automatically implemented for all types implementing
+/// `std::io::Read`. Consumers should generally use the standard
+/// library's `Read` trait instead of importing this trait directly.
 ///
-/// When using without `std` this trait should be imported and used with [`crate::LhaDecodeReader`]
-/// as an interface for reading decompressed files.
+/// # Without the `std` feature
+///
+/// This trait is implemented for byte slices (`&[u8]`) and can be
+/// implemented for custom data sources.
+///
+/// It also provides the interface for reading decompressed data
+/// from [`crate::LhaDecodeReader`].
+///
+/// Implementations are provided for mutable references and boxed
+/// values of types implementing this trait.
 pub trait Read {
-    /// The error type returned by implementations.
+    /// The error type returned by read operations.
     type Error;
 
     /// This method shall produce the "Unexpected EOF" error.
+    /// Constructs an error indicating that the end of the stream was
+    /// reached before the requested number of bytes could be read.
+    ///
+    /// Used by [`Self::read_exact()`] when the supplied buffer cannot
+    /// be filled completely.
     fn unexpected_eof() -> Self::Error;
-    /// Read data from the stream, filling the `buf` and return the number of bytes read.
+    /// Reads bytes into `buf` until the buffer is full or the end of
+    /// the stream is reached.
     ///
-    /// Similar to [`io::Read::read`] but continue on [`io::ErrorKind::Interrupted`].
+    /// Returns the number of bytes read.
     ///
-    /// If the returned value is lower than the length of the `buf`, that indicates
-    /// the EOF has been reached.
-    fn read_all(&mut self, buf: &mut[u8]) -> Result<usize, Self::Error>;
-    /// Exactly like [`io::Read::read_exact`].
+    /// A successful return value smaller than `buf.len()` indicates that 
+    /// the end of the stream was encountered before the buffer could be
+    /// filled completely.
+    ///
+    /// Unlike [`std::io::Read::read()`], this method must continue reading
+    /// after a successful partial read until the buffer is full or the end 
+    /// of the stream is reached.
+    ///
+    /// # Implementation requirements
+    ///
+    /// On success, the returned number of bytes must not exceed `buf.len()`.
+    ///
+    /// Only the first `n` bytes of `buf`, where `n` is the returned number
+    /// of bytes, contain data read from the stream.
+    ///
+    /// Reading into an empty buffer should return `Ok(0)` without consuming
+    /// any data.
+    ///
+    /// # Errors
+    ///
+    /// If an error occurs, some bytes may already have been read from the
+    /// stream and written into the buffer.
+    ///
+    /// Implementations backed by [`std::io::Read`] automatically retry
+    /// operations interrupted by [`std::io::ErrorKind::Interrupted`].
+    fn read_all(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
+    /// Reads exactly `buf.len()` bytes into `buf`.
+    ///
+    /// # Errors
+    ///
+    /// If the end of the stream is reached before the buffer is filled,
+    /// returns the error produced by [`Self::unexpected_eof()`].
+    ///
+    /// Other errors encountered while reading are propagated.
+    ///
+    /// If an error is returned, the number of bytes consumed from
+    /// the stream and the contents of the buffer are unspecified.
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), Self::Error> {
         if buf.len() != self.read_all(buf)? {
             Err(Self::unexpected_eof())
@@ -41,13 +97,38 @@ pub trait Read {
             Ok(())
         }
     }
-    /// Similar to [`io::Read::take`] but return a replacement [`Take`] struct.
+    /// Creates an adaptor that reads at most `limit` bytes from
+    /// this reader.
+    ///
+    /// The returned [`Take`] adaptor reports the end of the stream
+    /// once the limit has been reached.
+    ///
+    /// The underlying reader may reach the end of its stream before
+    /// the specified limit is exhausted.
     fn take(self, limit: u64) -> Take<Self>
         where Self: Sized
     {
         Take { inner: self, limit }
     }
-    /// Creates a "by reference" adaptor for this instance of `Read`.
+    /// Borrows this reader mutably.
+    ///
+    /// This allows reader adaptors that take ownership of their input
+    /// to operate on a mutable reference instead, leaving ownership
+    /// of the original reader with the caller.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use delharc::stub_io::Read;
+    ///
+    /// let mut reader = &b"abcdef"[..];
+    /// let mut buf = [0; 3];
+    ///
+    /// reader.by_ref().take(3).read_exact(&mut buf).unwrap();
+    ///
+    /// assert_eq!(&buf, b"abc");
+    /// assert_eq!(reader, b"def");
+    /// ```
     #[inline]
     fn by_ref(&mut self) -> &mut Self {
        self
@@ -55,60 +136,72 @@ pub trait Read {
 }
 
 pub(crate) fn discard_to_end<R: Read, const BUF: usize>(rd: &mut R) -> Result<(), R::Error> {
-    use core::mem::MaybeUninit;
+    // use core::mem::MaybeUninit;
     assert!(BUF != 0);
+    // SAFETY: The previous implementation might cause UB in some Read implementations:
+    // https://www.ralfj.de/blog/2019/07/14/uninit.html
+    // let mut data = MaybeUninit::<[u8; BUF]>::uninit();
+    // let buf: &mut [u8; BUF] = unsafe {
+    //     // SAFETY: data has not been initialized but is never read,
+    //     // assuming Read implementation never reads from the buf
+    //     data.assume_init_mut()
+    // };
+
     // FIXME: use BorrowedBuf once it stablizes
-    let mut data = MaybeUninit::<[u8; BUF]>::uninit();
-    let buf: &mut [u8; BUF] = unsafe {
-        // SAFETY: data has not been initialized but is never read,
-        // assuming Read implementation never reads from the buf
-        data.assume_init_mut()
-    };
-    while 0 != rd.read_all(buf)? {}
+    let buf = &mut [0; BUF];
+    while rd.read_all(buf)? == BUF {}
     Ok(())
 }
 
-/// A replacement of [`io::Take`] that is used internally by `delharc`.
+/// A reader adaptor that limits the number of bytes read from
+/// an underlying reader.
+///
+/// Once the limit is exhausted, subsequent read operations report
+/// the end of the stream without accessing the underlying reader.
+///
+/// The underlying reader may reach the end of its stream before
+/// the limit is exhausted.
+///
+/// This adaptor is created by [`Read::take()`] and provides
+/// functionality similar to `std::io::Take`.
 #[derive(Debug)]
-pub struct Take<R> {
+pub struct Take<R: ?Sized> {
     limit: u64,
     inner: R,
 }
 
 impl<R> Take<R> {
-    #[inline]
-    /// Returns the number of bytes that can be read before this instance will
-    /// return EOF.
+    /// Returns the remaining byte limit.
     ///
-    /// # Note
-    /// This instance may reach EOF after reading fewer bytes than indicated by
-    /// this method if the underlying [`Read`] instance reaches EOF.
+    /// The underlying reader may reach the end of its stream before
+    /// this number of bytes has been read.
+    #[inline]
     pub fn limit(&self) -> u64 {
         self.limit
     }
-    /// Consumes the `Take`, returning the wrapped reader.
+    /// Consumes the adaptor and returns the underlying reader.
     pub fn into_inner(self) -> R {
         self.inner
     }
-    /// Get a reference to the underlying reader.
+    /// Returns a shared reference to the underlying reader.
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying reader as doing so may corrupt the internal limit of this
-    /// `Take`.
+    /// Modifying the underlying reader's I/O state through interior
+    /// mutability may cause the remaining byte limit to become
+    /// inconsistent with the reader's position.
     pub fn get_ref(&self) -> &R {
         &self.inner
     }
-    /// Get a mutable reference to the underlying reader.
+    /// Returns a mutable reference to the underlying reader.
     ///
-    /// Care should be taken to avoid modifying the internal I/O state of the
-    /// underlying reader as doing so may corrupt the internal limit of this
-    /// `Take`.
+    /// Reading from or otherwise changing the position of the
+    /// underlying reader directly does not update the remaining
+    /// byte limit.
     pub fn get_mut(&mut self) -> &mut R {
         &mut self.inner
     }
 }
 
-impl<R: Read> Read for Take<R> {
+impl<R: Read + ?Sized> Read for Take<R> {
     type Error = R::Error;
 
     #[inline]
@@ -142,7 +235,7 @@ impl<R: Read> Read for Take<R> {
 }
 
 #[cfg(feature = "std")]
-impl<R: io::Read> Read for R {
+impl<R: io::Read + ?Sized> Read for R {
     type Error = io::Error;
 
     fn unexpected_eof() -> Self::Error {
@@ -171,7 +264,11 @@ impl<R: io::Read> Read for R {
     }
 }
 
-/// An error when reading from slice without `std`.
+/// An error indicating that the end of the stream was reached
+/// before the requested number of bytes could be read.
+///
+/// Used by the [`Read`] implementation for byte slices when the
+/// `std` feature is disabled.
 #[cfg(not(feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(not(feature = "std"))))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,5 +393,124 @@ mod tests {
         assert_eq!(Interrupted(false).read_all(&mut[0]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(Interrupted(true).take(0).get_ref(), &Interrupted(true));
         assert_eq!(Interrupted(true).take(0).get_mut(), &mut Interrupted(true));
+    }
+
+    #[test]
+    fn take_read_all_limit() {
+        let mut reader = (&b"abcdef"[..]).take(3);
+        let mut buf = [0; 5];
+
+        assert_eq!(reader.limit(), 3);
+
+        assert_eq!(reader.read_all(&mut buf).ok(), Some(3));
+        assert_eq!(&buf, b"abc\0\0");
+
+        assert_eq!(reader.limit(), 0);
+        assert_eq!(reader.read_all(&mut buf).ok(), Some(0));
+
+        assert_eq!(reader.into_inner(), b"def");
+    }
+
+    #[test]
+    fn take_underlying_eof() {
+        let mut reader = (&b"abc"[..]).take(10);
+        let mut buf = [0; 5];
+
+        assert_eq!(reader.read_all(&mut buf).ok(), Some(3));
+        assert_eq!(&buf[..3], b"abc");
+
+        assert_eq!(reader.limit(), 7);
+
+        assert_eq!(reader.read_all(&mut buf).ok(), Some(0));
+        assert_eq!(reader.limit(), 7);
+    }
+
+    #[test]
+    fn take_read_exact_exceeds_limit() {
+        let mut reader = (&b"abcdef"[..]).take(3);
+        let mut buf = [0; 4];
+
+        assert!(reader.read_exact(&mut buf).is_err());
+
+        assert_eq!(reader.limit(), 3);
+        assert_eq!(*reader.get_ref(), b"abcdef");
+    }
+
+    #[test]
+    fn take_read_exact_partial_eof() {
+        let mut reader = (&b"abc"[..]).take(10);
+        let mut buf = [0; 5];
+
+        assert!(reader.read_exact(&mut buf).is_err());
+
+        assert_eq!(reader.limit(), 7);
+        assert!(reader.get_ref().is_empty());
+    }
+
+    struct NeverRead;
+
+    impl Read for NeverRead {
+        type Error = ();
+
+        fn unexpected_eof() -> Self::Error {}
+
+        fn read_all(
+            &mut self,
+            _: &mut [u8],
+        ) -> Result<usize, Self::Error> {
+            panic!("underlying reader must not be accessed");
+        }
+    }
+
+    #[test]
+    fn take_empty_read() {
+
+        let mut reader = NeverRead.take(10);
+
+        assert_eq!(reader.read_all(&mut []), Ok(0));
+        assert_eq!(reader.read_exact(&mut []), Ok(()));
+        assert_eq!(reader.limit(), 10);
+    }
+
+    #[test]
+    fn take_zero_limit() {
+        let mut reader = NeverRead.take(0);
+
+        assert_eq!(reader.read_all(&mut [0; 8]), Ok(0));
+        assert!(reader.read_exact(&mut [0; 8]).is_err());
+
+        assert_eq!(reader.limit(), 0);
+    }
+
+    struct ZeroReader {
+        remaining: usize,
+    }
+
+    impl std::io::Read for ZeroReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.remaining);
+
+            for byte in &mut buf[..n] {
+                if *byte != 0 {
+                    *byte = 0;
+                }
+            }
+
+            self.remaining -= n;
+
+            Ok(n)
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn discard_to_end_with_inspecting_reader() {
+        let mut reader = ZeroReader {
+            remaining: 1024,
+        };
+
+        discard_to_end::<_, 128>(&mut reader).unwrap();
+
+        assert_eq!(reader.remaining, 0);
     }
 }
