@@ -107,63 +107,68 @@ pub struct LhaHeader {
 /// Implementations of this trait define the path separator, character
 /// replacement rules, and encoding of forbidden ASCII bytes.
 ///
-/// Hexadecimal encoding takes precedence over separator replacement.
-/// Consequently, a character classified as both forbidden and a path
-/// separator is encoded rather than replaced.
+/// Hexadecimal encoding takes precedence over character replacement,
+/// even when both [`Self::should_encode()`] and
+/// [`Self::should_replace()`] return `true` for the same character.
 ///
 /// # Implementation requirements
 ///
-/// `Self::is_separator(Self::SEPARATOR)` must return `true`.
+/// `Self::should_replace(Self::SEPARATOR)` must return `true`.
 pub trait PathOptions {
     /// The character used to separate path components in the resulting
     /// pathname.
     ///
-    /// `Self::is_separator(Self::SEPARATOR)` must return `true`.
+    /// `Self::should_replace(Self::SEPARATOR)` must return `true`.
     const SEPARATOR: char = '/';
-    /// The character used to replace path separator characters occurring
-    /// within individual path components, including file names.
-    ///
-    /// See [`Self::is_separator()`].
+    /// The character used to replace path separators and other characters
+    /// identified by [`Self::should_replace()`] within individual path
+    /// components.
     const REPLACEMENT: char = '_';
     /// The prefix character used in hexadecimal escape sequences
     /// representing encoded bytes.
     ///
-    /// See [`Self::is_forbidden()`].
+    /// See [`Self::should_encode()`].
     const CODE_PREFIX: char = '%';
-    /// Determines whether `c` is recognized as a path separator on the
-    /// destination platform.
+    /// Determines whether `c` should be replaced with
+    /// [`Self::REPLACEMENT`] within individual path components,
+    /// including file names.
     ///
-    /// When converting individual path components, including file names,
-    /// characters for which this method returns `true` are replaced with
-    /// [`Self::REPLACEMENT`], unless they are subject to hexadecimal encoding.
+    /// This method is primarily intended to identify path separators
+    /// and other characters that could interfere with pathname
+    /// interpretation on the destination platform.
     ///
-    /// Hexadecimal encoding takes precedence over separator replacement.
-    /// See [`Self::is_forbidden()`].
+    /// For example, on Windows, [`PlatformPathOptions`] also recognizes
+    /// the colon (`:`) character in addition to all path separators.
+    ///
+    /// Hexadecimal encoding takes precedence over character replacement.
+    /// See [`Self::should_encode()`].
     ///
     /// # Implementation requirements
     ///
-    /// This method must return `true` for [`Self::SEPARATOR`].
-    fn is_separator(c: char) -> bool {
+    /// `Self::should_replace(Self::SEPARATOR)` must return `true`.
+    fn should_replace(c: char) -> bool {
         c == Self::SEPARATOR
     }
-    /// Determines whether the ASCII byte `c` is forbidden within a path
-    /// component on the destination platform.
+    /// Determines whether a printable ASCII byte `b` should be
+    /// hexadecimally encoded within individual path components,
+    /// including file names.
+    ///
+    /// This method is primarily intended to identify characters
+    /// that are not permitted within path components on the
+    /// destination platform.
     ///
     /// When converting individual path components, including file names,
     /// bytes for which this method returns `true` are encoded as escape
     /// sequences consisting of [`Self::CODE_PREFIX`] followed by two
     /// hexadecimal digits representing the original byte.
     ///
-    /// Hexadecimal encoding takes precedence over separator replacement,
-    /// even if [`Self::is_separator()`] also returns `true` for the
+    /// Bytes outside the printable ASCII range (`0x20..=0x7e`)
+    /// are encoded unconditionally, regardless of this method.
+    ///
+    /// Hexadecimal encoding takes precedence over character replacement,
+    /// even if [`Self::should_replace()`] also returns `true` for the
     /// corresponding character.
-    ///
-    /// # Note
-    ///
-    /// Implementations only need to consider printable ASCII bytes in
-    /// the range `0x20..0x7F`. Bytes outside this range are encoded
-    /// automatically.
-    fn is_forbidden(_c: &u8) -> bool {
+    fn should_encode(_b: u8) -> bool {
         false
     }
 }
@@ -557,10 +562,10 @@ impl LhaHeader {
     /// 
     /// # Security
     /// 
-    /// See the [Security] section of [`LhaHeader::parse_pathname()`].
+    /// See the `Security` section of [`LhaHeader::parse_pathname()`].
     /// 
     /// [`PathBuf`]: std::path::PathBuf
-    /// [Security]: LhaHeader::parse_pathname#security
+    /// [Security]: LhaHeader::parse_pathname
     #[cfg(any(unix, windows))]
     #[cfg_attr(docsrs, doc(cfg(any(unix, windows))))]
     pub fn parse_pathname_to_string(&self) -> String {
@@ -639,9 +644,9 @@ impl LhaHeader {
     /// * If no pathname can be derived from the header, nothing is appended
     /// to `out`.
     /// * This method makes a best-effort attempt to produce relative pathnames
-    /// but does not guarantee that the resulting pathname is relative.
-    /// See [Security](#security) before using the pathname to create a file
-    /// or directory.
+    /// but does not guarantee that the resulting pathname is relative. See 
+    /// `Security` section below before using the pathname to create a file or
+    /// directory.
     /// * If the archive OS is [`OsType::Amiga`] or the header is a level 0
     /// header, file name parsing stops at the first NUL character.
     ///
@@ -651,7 +656,7 @@ impl LhaHeader {
     /// method does not guarantee that the path is safe to use on the file system
     /// of the target OS. It is up to the program that creates files to verify it.
     ///
-    /// See also "Security" section of [`LhaHeader::parse_pathname`] for more
+    /// See also `Security` section of [`LhaHeader::parse_pathname`] for more
     /// information.
     pub fn append_pathname<P: PathOptions>(&self, out: &mut String) {
         let mut raw_filename: &[u8] = b""; /* extra header filename */
@@ -1059,40 +1064,42 @@ mod tests {
 
     #[test]
     fn path_options_works() {
-        assert!(DefaultPathOptions::is_separator(DefaultPathOptions::SEPARATOR));
+        assert!(DefaultPathOptions::should_replace(DefaultPathOptions::SEPARATOR));
         #[cfg(any(unix, windows))]
-        assert!(PlatformPathOptions::is_separator(PlatformPathOptions::SEPARATOR));
+        assert!(PlatformPathOptions::should_replace(PlatformPathOptions::SEPARATOR));
+        #[cfg(all(feature = "std", any(unix, windows)))]
+        assert!(std::path::is_separator(PlatformPathOptions::SEPARATOR));
         assert_eq!(DefaultPathOptions::SEPARATOR, '/');
         assert_eq!(DefaultPathOptions::REPLACEMENT, '_');
         assert_eq!(DefaultPathOptions::CODE_PREFIX, '%');
-        assert!(DefaultPathOptions::is_separator('/'));
-        assert!(!DefaultPathOptions::is_separator('\\'));
-        assert!(!DefaultPathOptions::is_separator(':'));
+        assert!(DefaultPathOptions::should_replace('/'));
+        assert!(!DefaultPathOptions::should_replace('\\'));
+        assert!(!DefaultPathOptions::should_replace(':'));
         for c in 0x20..0x7f {
             if c == b'/' {
                 continue
             }
-            assert!(!DefaultPathOptions::is_separator(c.into()));
+            assert!(!DefaultPathOptions::should_replace(c.into()));
         }
         for c in 0x20..0x7f {
-            assert!(!DefaultPathOptions::is_forbidden(&c));
+            assert!(!DefaultPathOptions::should_encode(c));
         }
         #[cfg(unix)]
         {
             assert_eq!(PlatformPathOptions::SEPARATOR, '/');
             assert_eq!(PlatformPathOptions::REPLACEMENT, '_');
             assert_eq!(PlatformPathOptions::CODE_PREFIX, '%');
-            assert!(PlatformPathOptions::is_separator('/'));
-            assert!(!PlatformPathOptions::is_separator('\\'));
-            assert!(!PlatformPathOptions::is_separator(':'));
+            assert!(PlatformPathOptions::should_replace('/'));
+            assert!(!PlatformPathOptions::should_replace('\\'));
+            assert!(!PlatformPathOptions::should_replace(':'));
             for c in 0x20..0x7f {
                 if c == b'/' {
                     continue
                 }
-                assert!(!PlatformPathOptions::is_separator(c.into()));
+                assert!(!PlatformPathOptions::should_replace(c.into()));
             }
             for c in 0x20..0x7f {
-                assert!(!PlatformPathOptions::is_forbidden(&c));
+                assert!(!PlatformPathOptions::should_encode(c));
             }
         }
         #[cfg(windows)]
@@ -1100,20 +1107,20 @@ mod tests {
             assert_eq!(PlatformPathOptions::SEPARATOR, '\\');
             assert_eq!(PlatformPathOptions::REPLACEMENT, '_');
             assert_eq!(PlatformPathOptions::CODE_PREFIX, '%');
-            assert!(PlatformPathOptions::is_separator('/'));
-            assert!(PlatformPathOptions::is_separator('\\'));
-            assert!(PlatformPathOptions::is_separator(':'));
+            assert!(PlatformPathOptions::should_replace('/'));
+            assert!(PlatformPathOptions::should_replace('\\'));
+            assert!(PlatformPathOptions::should_replace(':'));
             for c in 0x20..0x7f {
                 if br"/\:".contains(&c) {
                     continue
                 }
-                assert!(!PlatformPathOptions::is_separator(c.into()));
+                assert!(!PlatformPathOptions::should_replace(c.into()));
             }
             for c in 0x20..0x7f {
                 if br#""*<|>?"#.contains(&c) {
                     continue
                 }
-                assert!(!PlatformPathOptions::is_forbidden(&c));
+                assert!(!PlatformPathOptions::should_encode(c));
             }
         }
     }

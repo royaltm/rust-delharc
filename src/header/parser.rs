@@ -563,7 +563,7 @@ impl PathOptions for DefaultPathOptions {}
 impl PathOptions for PlatformPathOptions {
     const SEPARATOR: char = MAIN_SEPARATOR;
     #[inline(always)]
-    fn is_separator(c: char) -> bool {
+    fn should_replace(c: char) -> bool {
         std::path::is_separator(c)
     }
 }
@@ -572,39 +572,32 @@ impl PathOptions for PlatformPathOptions {
 impl PathOptions for PlatformPathOptions {
     const SEPARATOR: char = '/';
     #[inline(always)]
-    fn is_separator(c: char) -> bool {
+    fn should_replace(c: char) -> bool {
         c == '/'
     }
 }
 
 #[cfg(windows)]
-const WINDOWS_FORBIDDEN: &[u8] = br#"?*<>"|"#;
-
-#[cfg(all(feature = "std", windows))]
 impl PathOptions for PlatformPathOptions {
+    #[cfg(feature = "std")]
     const SEPARATOR: char = MAIN_SEPARATOR;
+    #[cfg(not(feature = "std"))]
+    const SEPARATOR: char = '\\';
+
+    #[cfg(feature = "std")]
     #[inline(always)]
-    fn is_separator(c: char) -> bool {
+    fn should_replace(c: char) -> bool {
         std::path::is_separator(c) || c == ':'
     }
-
+    #[cfg(not(feature = "std"))]
     #[inline(always)]
-    fn is_forbidden(c: &u8) -> bool {
-        WINDOWS_FORBIDDEN.contains(c)
-    }
-}
-
-#[cfg(all(not(feature = "std"), windows))]
-impl PathOptions for PlatformPathOptions {
-    const SEPARATOR: char = '\\';
-    #[inline(always)]
-    fn is_separator(c: char) -> bool {
-        c.is_ascii() && br#"/\:"#.contains(&(c as u8))
+    fn should_replace(c: char) -> bool {
+        c.is_ascii() && matches!(c as u8, b'\\'|b'/'|b':')
     }
 
-    #[inline(always)]
-    fn is_forbidden(c: &u8) -> bool {
-        WINDOWS_FORBIDDEN.contains(c)
+    #[inline]
+    fn should_encode(c: u8) -> bool {
+        matches!(c, b'?'|b'*'|b'<'|b'>'|b'"'|b'|')
     }
 }
 
@@ -629,8 +622,8 @@ pub(super) fn parse_pathname_append<P: PathOptions>(data: &[u8], path: &mut Stri
 pub(super) fn raw_field_path_component_push<P: PathOptions>(data: &[u8], out: &mut String) {
     let index = data.iter().position(|c|
             !(0x20..0x7f).contains(c)
-            || P::is_forbidden(c)
-            || P::is_separator(*c as char)
+            || P::should_encode(*c)
+            || P::should_replace(*c as char)
         ).unwrap_or(data.len());
 
     let (head, rest) = data.split_at(index);
@@ -640,12 +633,12 @@ pub(super) fn raw_field_path_component_push<P: PathOptions>(data: &[u8], out: &m
         core::str::from_utf8_unchecked(head)
     });
     for byte in rest.iter() {
-        if !(0x20..0x7f).contains(byte) || P::is_forbidden(byte) {
+        if !(0x20..0x7f).contains(byte) || P::should_encode(*byte) {
             write!(out, "{}{byte:02x}", P::CODE_PREFIX).unwrap();
         }
         else {
             let c = *byte as char;
-            if P::is_separator(c) {
+            if P::should_replace(c) {
                 out.push(P::REPLACEMENT);
             }
             else {
@@ -767,7 +760,7 @@ mod tests {
             path
         };
 
-        assert!(P::is_separator('/'));
+        assert!(P::should_replace('/'));
         let path = parse_pathname(b"");
         assert_eq!("", path);
         let path = parse_pathname(b"/");
