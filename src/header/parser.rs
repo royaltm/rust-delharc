@@ -886,12 +886,11 @@ mod tests {
                 "lower bound {lower} exceeds remaining count {remaining}"
             );
 
-            if let Some(upper) = upper {
-                assert!(
-                    upper >= remaining,
-                    "upper bound {upper} is below remaining count {remaining}"
-                );
-            }
+            let upper = upper.unwrap();
+            assert!(
+                upper >= remaining,
+                "upper bound {upper} is below remaining count {remaining}"
+            );
 
             if remaining != 0 {
                 assert!(iter.next().is_some());
@@ -913,9 +912,8 @@ mod tests {
 
             assert!(lower <= remaining);
 
-            if let Some(upper) = upper {
-                assert!(remaining <= upper);
-            }
+            let upper = upper.unwrap();
+            assert!(remaining <= upper);
 
             if iter.next().is_none() {
                 assert_eq!(remaining, 0);
